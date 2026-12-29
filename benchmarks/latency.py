@@ -215,6 +215,19 @@ def build_state(root: Path, files: int, ledger_runs: int, journal_entries: int) 
     return source
 
 
+def restore_state(pristine: Path, state: Path) -> None:
+    """Put ``state`` back as ``pristine`` was, as after a user's first ``cubby run``.
+
+    A copy has new inodes, and the journal's compaction hint names its file by
+    inode, so the compaction a real journal went through once is repeated here,
+    outside the timed commands: a journal that cannot shrink is then read by
+    none of them, as on a machine that has run cubby before.
+    """
+    shutil.rmtree(state)
+    shutil.copytree(pristine, state)
+    Journal(state / "journal.jsonl").compact()
+
+
 def _timed_cli(args: list[str], env: dict[str, str]) -> int:
     started = time.perf_counter_ns()
     completed = subprocess.run(
@@ -251,8 +264,7 @@ def measure_commands(root: Path, source: Path, files: int, rounds: int) -> dict[
     ]
     samples: dict[str, list[int]] = {name: [] for name, _ in commands}
     for _ in range(rounds):
-        shutil.rmtree(state)
-        shutil.copytree(pristine, state)
+        restore_state(pristine, state)
         for name, timed in commands:
             samples[name].append(timed())
         if len(list(source.glob("*.pdf"))) != files:

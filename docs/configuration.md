@@ -54,6 +54,7 @@ its state folder:
 | File | Purpose |
 |---|---|
 | `journal.jsonl` | every move, for `cubby undo` (bounded to the last 200 runs past 5 MB) |
+| `journal.jsonl.compacted` | the journal's size and inode after its last compaction, so a new process skips a compaction that could drop nothing; safe to delete |
 | `runs.jsonl` | one line per run that moved or failed something, for `cubby status` |
 | `heartbeat.json` | when the agent last completed a pass |
 | `cubby.log` | the activity log, JSON lines, rotated at 1 MB (on macOS, with the default state folder: `~/Library/Logs/cubby.log`) |

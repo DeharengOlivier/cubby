@@ -25,7 +25,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from latency import _timed_cli, build_state, sandbox_env
+from latency import _timed_cli, build_state, restore_state, sandbox_env
 
 #: (file suffix, function) of the profiled calls reported, and their label.
 PROFILED = {
@@ -43,14 +43,12 @@ def compare(root: Path, rounds: int) -> dict[str, list[float]]:
     seconds: dict[str, list[float]] = {"journal as built": [], "journal removed": []}
     for _ in range(rounds):
         for label, times in seconds.items():
-            shutil.rmtree(state)
-            shutil.copytree(pristine, state)
+            restore_state(pristine, state)
             if label == "journal removed":
                 (state / "journal.jsonl").unlink()
             times.append(_timed_cli(["run"], env) / 1e9)
             _timed_cli(["undo"], env)
-    shutil.rmtree(state)
-    shutil.copytree(pristine, state)
+    restore_state(pristine, state)
     return seconds
 
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -43,6 +44,9 @@ from .filesystem import Identity
 VERSION = 2
 MAX_BYTES = 5_000_000
 KEEP_RUNS = 200
+#: Beside the journal: its size after the last compaction and its inode, so the next
+#: process (a new ``cubby run``) need not read a journal that cannot shrink.
+HINT_SUFFIX = ".compacted"
 
 MoveOp = Literal["move", "dedupe"]
 Resolution = Literal["restored", "gone"]
@@ -98,9 +102,10 @@ def _ignore(_: str) -> None:
 class Journal:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or default_journal_path()
-        # Size after the last compaction. What compaction keeps is still
-        # undoable, so it can stay above MAX_BYTES; trying again before the file
-        # has doubled would re-read it every pass to drop nothing.
+        # Size after the last compaction by this object. What compaction keeps is
+        # still undoable, so it can stay above MAX_BYTES; trying again before the
+        # file has doubled would re-read it every pass to drop nothing. Another
+        # process (every ``cubby run``) learns it from the hint file instead.
         self._compacted_size = 0
 
     # --- writing -------------------------------------------------------------
@@ -144,12 +149,16 @@ class Journal:
             OSError: The journal could not be rewritten. It is left untouched.
         """
         try:
-            size = self.path.stat().st_size
+            stat = self.path.stat()
         except FileNotFoundError:
+            return
+        size = stat.st_size
+        if size <= MAX_BYTES:
             return
         if size < self._compacted_size:
             self._compacted_size = 0  # rewritten or removed since: start afresh
-        if size <= max(MAX_BYTES, 2 * self._compacted_size):
+        remembered = max(self._compacted_size, self._hinted_size(stat))
+        if size <= 2 * remembered:
             return
         # Two streamed reads rather than one whole: the journal holds every move
         # still undoable, and holding it whole (text, lines and parsed fields)
@@ -163,7 +172,30 @@ class Journal:
         if not census.keys <= keep:
             lines = state.iter_lines(self.path)
             state.replace_lines(self.path, (line for line in lines if _run_of(line) in keep))
-        self._compacted_size = self.path.stat().st_size
+        after = self.path.stat()
+        self._compacted_size = after.st_size
+        state.replace_text(self._hint_path, f"{after.st_size} {after.st_ino}\n")
+
+    @property
+    def _hint_path(self) -> Path:
+        return self.path.with_name(self.path.name + HINT_SUFFIX)
+
+    def _hinted_size(self, stat: os.stat_result) -> int:
+        """The size another process left after its last compaction, 0 if unknown.
+
+        The hint names the file it describes by its inode, which a rewrite
+        changes, and cannot exceed the file's size, which only grows by
+        appending. A missing, damaged or stale hint is 0: the cost is one
+        compaction attempt, never a lost entry.
+        """
+        try:
+            parts = self._hint_path.read_text("ascii").split()
+            size, inode = (int(part) for part in parts)
+        except (OSError, ValueError):
+            return 0
+        if not 0 <= size <= stat.st_size or inode != stat.st_ino:
+            return 0
+        return size
 
     # --- reading -------------------------------------------------------------
 

@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- `cubby run` no longer re-reads a large undo journal every time. Compaction
+  remembered the journal's size after its last attempt only in memory, so each
+  `cubby run` (a new process) started from zero and, past 5 MB, parsed every
+  line to drop nothing when all moves were still undoable. The size is now kept
+  in `journal.jsonl.compacted`, beside the journal, with the journal's inode so
+  that a replaced file is not trusted; a missing or damaged hint only costs one
+  compaction. Measured on 1 000 files with a 10.4 MB journal of 50 000
+  undoable moves (8 CPUs, idle): `cubby run` 546 ms to 286 ms at the median
+  (p95 673 ms to 305 ms), compaction 0.75 s to 0.00 s in the profiled run.
+  Older cubby versions ignore the new file, and the journal format is unchanged.
+
 ### Added
 - `benchmarks/latency.py` measures how long you wait: p50, p90, p95, p99 and
   the slowest, with the sample size, for each file the agent moves, a whole

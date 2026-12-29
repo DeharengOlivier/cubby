@@ -330,3 +330,103 @@ def test_a_journal_that_cannot_shrink_is_not_reread_every_pass(tmp_path, monkeyp
         journal.record(Entry(f"r{index}", 0, "move", Path(f"/a/{index}"), Path(f"/b/{index}")))
     journal.compact()
     assert reads["n"] == 2
+
+
+def _counting_journal_reads(monkeypatch, path: Path) -> dict[str, int]:
+    reads = {"n": 0}
+    real_read_lines = journal_module.state.read_lines
+    real_iter_lines = journal_module.state.iter_lines
+
+    def counting_read_lines(target):
+        reads["n"] += target == path
+        return real_read_lines(target)
+
+    def counting_iter_lines(target):
+        reads["n"] += target == path
+        return real_iter_lines(target)
+
+    monkeypatch.setattr(journal_module.state, "read_lines", counting_read_lines)
+    monkeypatch.setattr(journal_module.state, "iter_lines", counting_iter_lines)
+    return reads
+
+
+def _oversized_journal(tmp_path: Path, monkeypatch) -> Journal:
+    journal = _journal(tmp_path)
+    for index in range(3):
+        journal.record(Entry(f"r{index}", 0, "move", Path(f"/a/{index}"), Path(f"/b/{index}")))
+    monkeypatch.setattr(journal_module, "MAX_BYTES", 1)
+    return journal
+
+
+def test_a_new_process_does_not_reread_a_journal_that_cannot_shrink(tmp_path, monkeypatch):
+    # Measured in docs/PERFORMANCE.md: `cubby run` is a new process each time, so
+    # the in-memory "size after the last compaction" was always 0 and every run
+    # re-read a 10 MB journal of undoable moves to drop nothing (2 s on 1 000 files).
+    first = _oversized_journal(tmp_path, monkeypatch)
+    first.compact()  # everything is pending: nothing can go
+    size = first.path.stat().st_size
+    reads = _counting_journal_reads(monkeypatch, first.path)
+
+    for _ in range(3):  # three more processes, each with a fresh Journal
+        Journal(first.path).compact()
+
+    assert reads["n"] == 0
+    assert first.path.stat().st_size == size
+
+
+def test_a_new_process_tries_again_once_the_journal_has_doubled(tmp_path, monkeypatch):
+    first = _oversized_journal(tmp_path, monkeypatch)
+    first.compact()
+    reads = _counting_journal_reads(monkeypatch, first.path)
+    second = Journal(first.path)
+    for index in range(3, 7):
+        second.record(Entry(f"r{index}", 0, "move", Path(f"/a/{index}"), Path(f"/b/{index}")))
+
+    Journal(first.path).compact()
+
+    assert reads["n"] == 1
+
+
+def test_a_journal_replaced_since_the_last_compaction_is_compacted_again(tmp_path, monkeypatch):
+    # The remembered size describes one file: a journal swapped for another one
+    # (restored from a backup, recreated) is not covered by it.
+    first = _oversized_journal(tmp_path, monkeypatch)
+    first.compact()
+    lines = first.path.read_text(encoding="utf-8")
+    replacement = first.path.with_name("other")
+    replacement.write_text(lines * 4, encoding="utf-8")
+    replacement.replace(first.path)
+    reads = _counting_journal_reads(monkeypatch, first.path)
+
+    Journal(first.path).compact()
+
+    assert reads["n"] == 1
+
+
+@pytest.mark.parametrize("hint", ["", "garbage", "-5 1", "1", "9999999999 1 2", "1.5 2"])
+def test_an_unusable_compaction_hint_only_costs_a_compaction(tmp_path, monkeypatch, hint):
+    journal = _oversized_journal(tmp_path, monkeypatch)
+    journal.compact()
+    journal.path.with_name(journal.path.name + ".compacted").write_text(hint, encoding="utf-8")
+    size = journal.path.stat().st_size
+    reads = _counting_journal_reads(monkeypatch, journal.path)
+
+    Journal(journal.path).compact()
+
+    assert reads["n"] == 1
+    assert journal.path.stat().st_size == size
+
+
+def test_a_new_process_still_drops_what_a_compaction_can_drop(tmp_path, monkeypatch):
+    journal = _oversized_journal(tmp_path, monkeypatch)
+    journal.compact()
+    for index in range(3, 13):
+        journal.record(Entry(f"r{index}", 0, "move", Path(f"/a/{index}"), Path(f"/b/{index}")))
+    for index in range(13):
+        entry = Entry(f"r{index}", 0, "move", Path(f"/a/{index}"), Path(f"/b/{index}"))
+        journal.settle(entry, "restored")
+    monkeypatch.setattr(journal_module, "KEEP_RUNS", 1)
+
+    Journal(journal.path).compact()  # the file grew past twice the remembered size
+
+    assert [run.run_id for run in Journal(journal.path).runs()] == ["r12"]
