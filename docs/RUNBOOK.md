@@ -142,6 +142,25 @@ a run or an undo) left the file under two names, and a retried undo restored `na
 beside `name.ext`. `ls -li` shows both names with the same inode number: delete the `(1)` one.
 Later versions leave one name.
 
+### After a crash or a power loss
+
+A process killed in the middle of a pass (SIGKILL, the machine going down) cannot leave a
+moved file the journal does not know about: before it moves a group of files (up to 64, or
+one second of work) the agent writes an intent line for each and flushes them to disk, then
+moves them, then writes the move lines. Nothing to do by hand:
+
+- `cubby undo` first settles every unfinished intent from the files themselves, then undoes
+  as usual. A file found at its destination is recorded as moved and put back; a file still
+  at its source was never moved and is left alone; a move cut between the link and the unlink
+  (both names lead to the file) is finished first.
+- The next agent pass does the same before it sorts anything, reading only the journal written
+  since the last clean pass (`journal.jsonl.clean` beside the journal; a missing or stale one
+  only costs a full read).
+- `cubby history` shows a crashed run once it has been settled, so run `cubby undo` (or wait
+  for the next pass) rather than judging from `history` alone.
+- Not covered: a move across disks cut in the middle of copying a folder leaves a partial copy
+  at the destination and the original in place; delete the partial copy by hand.
+
 ## 4. Roll back to a previous version
 
 ### From 0.4 to 0.3

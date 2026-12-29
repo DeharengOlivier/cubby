@@ -611,7 +611,7 @@ About 900 tests run on macOS and Linux with Python 3.11 to 3.13,
 including property-based tests (Hypothesis) and an end-to-end journey that runs
 the agent as a real process; CI requires 90% coverage overall and on changed
 code. Mutation testing of the modules that could lose a file (journal,
-filesystem, undo, naming) kills 98% of mutants. CI also runs ruff, strict mypy,
+filesystem, undo, naming, crash recovery) kills 97% of mutants. CI also runs ruff, strict mypy,
 layering contracts, shellcheck, `pip-audit`, `bandit` and a secret scan. The
 audits, mutation rounds and runbook drills are recorded in
 [docs/audits/](docs/audits), and the status of every control in

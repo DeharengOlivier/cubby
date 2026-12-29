@@ -7,6 +7,24 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- A file moved by a process that died before its journal line was written
+  (SIGKILL, power loss, the machine going down) could not be put back by
+  `cubby undo`: the file was moved and nothing said so. The agent now writes
+  what it is about to move, a group of up to 64 files (or one second of work)
+  at a time, and flushes that to disk once, before it moves the group; the
+  line for each move still follows it. The next pass, and `cubby undo`, read
+  the unfinished intents and settle each one from the files themselves: a file
+  found at its destination is recorded as moved (and a move cut between the
+  link and the unlink is finished), a file still at its source is left alone.
+  Reproduced with a child process killed (`os._exit` and SIGKILL) before the
+  first rename, mid-group and between a rename and its journal line
+  (`tests/test_crash_window.py`). Older cubby versions skip the two new
+  record kinds (`intent`, `void`) and read the completed moves as before,
+  checked against the 0.3.0 and 0.4.0 readers. Costs: the journal holds about
+  twice as many lines per move, up to 64 files are planned in memory at once
+  (they were one), and `cubby history` shows a crashed run only once it has
+  been recovered (`cubby undo` finds it at once). A move across disks cut in
+  the middle of a folder copy is not recovered.
 - `cubby run` no longer re-reads a large undo journal every time. Compaction
   remembered the journal's size after its last attempt only in memory, so each
   `cubby run` (a new process) started from zero and, past 5 MB, parsed every
