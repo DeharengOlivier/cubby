@@ -471,11 +471,9 @@ def _place(partial: Path, destination: Path) -> None:
         raise FileExistsError(errno.EEXIST, "destination exists", str(destination))
     marker = marker_path(destination)
     discard_partial(marker)
-    marker.touch()
-    _fsync_path(marker)
-    _fsync_path(destination.parent)  # the mark is durable before the name it vouches for
-    partial.replace(destination)
-    _fsync_path(destination.parent)
+    marker.touch()  # not flushed itself: the flush below covers it, and a lost mark only
+    partial.replace(destination)  # makes recovery keep both copies, never delete one
+    _fsync_path(destination.parent)  # the rename is on disk before the source can go
 
 
 def _copy_move_file(source: Path, destination: Path) -> None:
