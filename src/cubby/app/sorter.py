@@ -19,6 +19,7 @@ from ..adapters.filesystem import (
     duplicate_in,
     file_in_the_way,
     files_identical,
+    identity,
     in_the_way,
     iter_candidates,
     move_into,
@@ -136,6 +137,14 @@ class _Slot:
 def _intent(run_id: str, seq: int, plan: PlannedMove | None) -> Intent:
     assert plan is not None  # noqa: S101 - callers pass planned slots only
     return Intent(run_id, seq, plan.op, plan.source, plan.destination, plan.source_ident)
+
+
+def _with_fresh_identity(plan: PlannedMove | None) -> PlannedMove | None:
+    """``plan`` with its source identity read again; the old one stays if it cannot be."""
+    if plan is None:
+        return None
+    fresh = identity(plan.source)
+    return plan if fresh is None else replace(plan, source_ident=fresh)
 
 
 @dataclass
@@ -514,6 +523,10 @@ class Sorter:
     ) -> None:
         """Announce the group's moves in the journal, then make them, in order."""
         planned = [slot for slot in group if slot.plan is not None]
+        for slot in planned:
+            # Read again, now: the plan was made before the rest of the group was
+            # classified, and a file written to since would no longer match.
+            slot.plan = _with_fresh_identity(slot.plan)
         if planned and self._journal is not None:
             try:
                 self._journal.intend(
