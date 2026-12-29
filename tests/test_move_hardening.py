@@ -64,6 +64,10 @@ def _intent(source: Path, destination: Path) -> Intent:
     return Intent("r1", 0, "move", source, destination, identity(source))
 
 
+def _planned(source: Path, destination: Path) -> Intent:
+    return Intent("r1", 0, "move", source, destination, identity(source), is_dir=source.is_dir())
+
+
 def _appear_when_marker_is_cleared(monkeypatch, destination: Path, make) -> None:
     """Run ``make`` the moment the copy is about to be placed, after the free check."""
     real = filesystem.discard_partial
@@ -531,6 +535,92 @@ def test_an_undo_cut_mid_copy_under_a_numbered_name_leaves_no_hidden_entry(tmp_p
     assert undo_run(journal).restored == 1
     assert _listing(source.parent) == ["a (1).txt", "a.txt"]
     assert numbered.read_text() == "payload"
+
+
+def test_a_stale_mark_never_vouches_for_a_folder_where_a_file_was_moved(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    journal.intend([_planned(source, destination)])
+    marker_path(destination).touch()
+    _album(destination)  # a foreign folder took the name
+    source.unlink()
+
+    result = recover(journal, full=True)
+
+    assert (result.moved, result.withdrawn) == (0, 1)
+    assert (destination / "one.txt").read_text() == "1"
+    assert undo_run(journal).restored == 0
+
+
+def test_the_kind_of_a_planned_move_is_read_back_from_the_journal(tmp_path):
+    journal = _journal(tmp_path)
+    file_source = aged_file(tmp_path / "in", "a.txt", "payload")
+    folder_source = _album(tmp_path / "in" / "album")
+    journal.intend(
+        [
+            _planned(file_source, tmp_path / "Documents" / "a.txt"),
+            Intent(
+                "r1",
+                1,
+                "move",
+                folder_source,
+                tmp_path / "Music" / "album",
+                identity(folder_source),
+                is_dir=True,
+            ),
+            Intent("r1", 2, "move", file_source, tmp_path / "x", None),  # kind unknown
+        ]
+    )
+
+    assert [i.is_dir for i in journal.unfinished()] == [False, True, None]
+    lines = journal.path.read_text().splitlines()
+    assert '"dir"' not in lines[2]  # an unknown kind is not written at all
+
+
+def test_a_planned_move_knows_whether_it_moves_a_folder(tmp_path):
+    folder = _album(tmp_path / "in" / "album")
+    file = aged_file(tmp_path / "in", "a.txt", "payload")
+    root = tmp_path
+
+    plan_folder = filesystem.plan_move(folder, tmp_path / "Music", root=root)
+    plan_file = filesystem.plan_move(file, tmp_path / "Documents", root=root)
+
+    assert (plan_folder.is_dir, plan_file.is_dir) == (True, False)
+
+
+def test_an_undo_cut_under_a_numbered_name_is_finished_when_the_original_name_was_freed(
+    tmp_path,
+):
+    journal, source, destination = _pending(tmp_path, "a.txt")
+    numbered = source.with_name("a (1).txt")
+    shutil.copy2(destination, numbered)  # the first undo placed its copy here, then was cut
+    marker_path(numbered).touch()
+    shutil.copy2(destination, partial_path(numbered))
+    assert not source.exists()  # the file that owned the name has since gone
+
+    result = undo_run(journal)
+
+    assert (result.restored, result.failed) == (1, [])
+    assert _listing(source.parent) == ["a (1).txt"]
+    assert numbered.read_text() == "payload"
+    assert not destination.exists()
+
+
+def test_a_free_original_name_does_not_let_an_unmarked_numbered_file_be_taken_for_the_copy(
+    tmp_path,
+):
+    journal, source, destination = _pending(tmp_path, "a.txt")
+    numbered = source.with_name("a (1).txt")
+    numbered.write_text("payload")  # the user's own file, same bytes, no mark
+
+    assert undo_run(journal).restored == 1
+
+    assert source.read_text() == "payload"  # filed back under the free original name
+    assert numbered.read_text() == "payload"
+    assert not destination.exists()
+    assert _listing(source.parent) == ["a (1).txt", "a.txt"]
 
 
 @pytest.mark.parametrize("code", [errno.ENOSYS, errno.EINVAL])

@@ -137,7 +137,9 @@ class _Slot:
 def _intent(run_id: str, seq: int, plan: PlannedMove | None) -> Intent:
     if plan is None:
         raise ValueError("an intent needs a planned move")
-    return Intent(run_id, seq, plan.op, plan.source, plan.destination, plan.source_ident)
+    return Intent(
+        run_id, seq, plan.op, plan.source, plan.destination, plan.source_ident, plan.is_dir
+    )
 
 
 def _with_fresh_identity(plan: PlannedMove | None) -> PlannedMove | None:

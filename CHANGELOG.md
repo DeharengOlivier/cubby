@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- After a crash of a file move across disks, a stale mark no longer vouches for a foreign
+  folder that took the file's name: the intent now records whether the source is a file or a
+  folder (an optional `dir` field, ignored by 0.3 to 0.5 readers; an intent without it keeps
+  the older, looser check).
+- An undo cut under a numbered name (`a (1).txt`) is now finished even when the original name
+  has been freed since: the scan no longer stops at a free original name, so the stale mark
+  and partial are cleaned and the filed copy is not left as a duplicate.
 - A file created at the destination by another program in the instant between the free-name
   check and the end of a move across disks could be overwritten. The copy is now hard-linked
   into place (it fails if the name is taken) and its partial name removed; where links are
