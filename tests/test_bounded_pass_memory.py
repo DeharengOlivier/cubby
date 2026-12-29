@@ -337,6 +337,25 @@ def test_iterating_the_lines_of_an_absent_file_yields_none(tmp_path):
 # --- the whole pass ------------------------------------------------------------------
 
 
+def _intern_until_the_table_grows(limit: int = 2_000_000) -> list[str]:
+    """Intern fresh strings until one of them grows the interned table.
+
+    The strings are returned so they stay alive: the table never shrinks, but
+    it drops its entries when the strings die.
+    """
+    kept: list[str] = []
+    tracemalloc.start()
+    try:
+        for index in range(limit):
+            before = tracemalloc.get_traced_memory()[0]
+            kept.append(sys.intern(f"warm-up-{index}-{secrets.token_hex(4)}"))
+            if tracemalloc.get_traced_memory()[0] - before > 256 * 1024:
+                return kept
+    finally:
+        tracemalloc.stop()
+    raise AssertionError("the interned table never grew")
+
+
 def test_the_memory_of_an_agent_pass_grows_slowly_with_the_folder(tmp_path):
     # 0.3.0 held about 1.2 KB per file here (outcomes and listing); the pass
     # now keeps a name per file for the sorted listing and nothing per outcome.
@@ -352,11 +371,11 @@ def test_the_memory_of_an_agent_pass_grows_slowly_with_the_folder(tmp_path):
     )
     watcher = Watcher(sorter, 1.0, sleep=lambda _: None)
     # Python 3.11's pathlib interns every path part, and the interpreter's table
-    # of interned strings grows in one block (about 1.9 MB measured on CI) when
-    # it fills. Whether that resize lands inside the measured pass depends on how
-    # many strings earlier tests interned, not on the pass. Grow the table first:
-    # it never shrinks, so the pass's own names cannot trigger a resize.
-    _ = [sys.intern(f"warm-up-{index}-{secrets.token_hex(4)}") for index in range(4 * count)]
+    # of interned strings grows in one block (1.9 MB measured on CI) when it
+    # fills. Whether that resize lands inside the measured pass depends on how
+    # many strings earlier tests interned, not on the pass. Intern until the
+    # table has just grown, so the pass's 2,000 names fit in the room left.
+    warm_up = _intern_until_the_table_grows()
 
     tracemalloc.start()
     try:
@@ -367,4 +386,5 @@ def test_the_memory_of_an_agent_pass_grows_slowly_with_the_folder(tmp_path):
         tracemalloc.stop()
 
     assert moved == count
+    assert warm_up
     assert peak / count < 300, f"{peak / count:.0f} bytes per file"
