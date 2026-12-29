@@ -142,9 +142,12 @@ def test_a_name_taken_during_the_copy_is_refused_and_nothing_is_replaced(
 
     monkeypatch.setattr(filesystem.shutil, "copy2", copy_then_a_newcomer)
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(FileExistsError) as taken:
         move_no_clobber(source, destination)
 
+    assert taken.value.errno == errno.EEXIST
+    assert taken.value.strerror == "destination exists"
+    assert taken.value.filename == str(destination)
     assert destination.read_text() == "someone else's"
     assert source.read_text() == "payload"
     assert _listing(destination.parent) == ["a.txt"]
@@ -170,6 +173,14 @@ def test_the_partial_name_fits_whatever_the_destination_name(tmp_path):
     assert len(partial.name) < 40
     assert partial.name.startswith(".")
     assert partial != partial_path(tmp_path / "other.txt")
+    assert len(partial.name) == len(".cubby-partial-") + 16
+    assert marker_path(tmp_path / long_name).name == partial.name + ".placed"
+
+
+def test_a_name_that_is_not_text_still_has_a_partial_name(tmp_path):
+    odd = tmp_path / os.fsdecode(b"caf\xe9.txt")  # a byte no encoding of the name explains
+
+    assert partial_path(odd).parent == tmp_path
 
 
 def test_a_folder_is_copied_whole_beside_its_name_links_kept_and_the_source_removed(
@@ -371,3 +382,104 @@ def test_recovery_keeps_a_folder_whose_file_the_copy_lacks_or_changed(tmp_path):
 
     assert recover(journal, full=True).withdrawn == 1
     assert (source / "sub" / "two.txt").read_text() == "2"
+
+
+def test_a_link_is_moved_across_disks_as_a_link(tmp_path, other_disk):
+    target = aged_file(tmp_path, "target.txt", "t")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    destination = tmp_path / "Documents" / "link"
+    destination.parent.mkdir()
+
+    move_no_clobber(link, destination)
+
+    assert destination.is_symlink()
+    assert not link.is_symlink()
+    assert target.read_text() == "t"
+
+
+def test_recovery_compares_links_by_their_targets(tmp_path):
+    for target, expected in (("one.txt", "moved"), ("other.txt", "withdrawn")):
+        root = tmp_path / expected
+        journal = _journal(root)
+        source = root / "album"
+        _tree(source)
+        (source / "link").symlink_to("one.txt")
+        destination = root / "Music" / "album"
+        _tree(destination)
+        (destination / "link").symlink_to(target)
+        marker_path(destination).touch()
+        journal.intend([_intent(source, destination)])
+
+        result = recover(journal, full=True)
+
+        assert getattr(result, expected) == 1, target
+        assert source.exists() == (expected == "withdrawn")
+
+
+def test_recovery_keeps_a_folder_whose_copy_is_not_a_folder(tmp_path):
+    journal = _journal(tmp_path)
+    source = tmp_path / "album"
+    _tree(source)
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    destination.write_text("a file where the folder's copy should be")
+    marker_path(destination).touch()
+    journal.intend([_intent(source, destination)])
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert (source / "one.txt").exists()
+
+
+def test_recovery_keeps_a_folder_whose_subfolder_is_a_file_in_the_copy(tmp_path):
+    journal = _journal(tmp_path)
+    source = tmp_path / "album"
+    _tree(source)
+    destination = tmp_path / "Music" / "album"
+    destination.mkdir(parents=True)
+    (destination / "one.txt").write_text("1")
+    (destination / "sub").write_text("a file, not the subfolder")
+    marker_path(destination).touch()
+    journal.intend([_intent(source, destination)])
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert (source / "sub" / "two.txt").exists()
+
+
+def test_recovery_keeps_a_source_it_has_no_identity_for(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    destination.write_text("payload")
+    marker_path(destination).touch()
+    journal.intend([Intent("r1", 0, "move", source, destination, None)])
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert source.exists()
+
+
+def test_recovery_keeps_a_file_whose_copy_is_a_folder(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.mkdir(parents=True)
+    marker_path(destination).touch()
+    journal.intend([_intent(source, destination)])
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert source.exists()
+
+
+def test_recovery_keeps_a_folder_when_its_copy_is_missing(tmp_path):
+    journal = _journal(tmp_path)
+    source = tmp_path / "album"
+    _tree(source)
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    marker_path(destination).touch()
+    journal.intend([_intent(source, destination)])
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert _listing(destination.parent) == []
+    assert (source / "one.txt").exists()
