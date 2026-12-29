@@ -141,9 +141,10 @@ intents; the fsync before the first move is pinned by a separate test.
 
 1. **An intent with no readable identity is never taken as moved.** The sorter reads the
    source's identity again right before the flush, so a file written to since its plan still
-   matches. If that read fails (`identity` returns None; the plan keeps its older identity,
-   or none), recovery cannot tell the file from a stranger, withdraws the intent, and a file
-   moved just before a crash is not undoable. The move line written after a normal move
+   matches. If that read fails (`identity` returns None), the plan keeps the identity read at plan time and recovery
+   still matches on it. Only an intent with no identity at all (both reads failed) cannot be
+   told from a stranger: recovery withdraws it, and a file moved just before a crash is not
+   undoable. The move line written after a normal move
    carries the identity read from the destination, and `cubby run` warns when that read fails.
    Accepted: it needs an unreadable `lstat` on a file cubby has just listed and a crash in the
    same group. Held by `test_an_intent_with_no_readable_identity_is_never_taken_as_moved`.
@@ -154,21 +155,24 @@ intents; the fsync before the first move is pinned by a separate test.
    original again beside the partial one (as `name (1)`). Nothing is lost, but the partial
    copy looks like a file. Cut after the copy and before the source is deleted, both files
    are whole and the next pass sorts the second as a duplicate or a numbered copy. Manual
-   cleanup is in `docs/RUNBOOK.md`; recovering or refusing it is open work (audit 5, REL-04).
+   cleanup is in `docs/RUNBOOK.md`; recovering or refusing it is open work.
    Not held by a test that proves recovery: `test_a_copying_move_cut_after_the_delete_is_recognised_by_size_and_time`
    covers only the cut after the delete.
 3. **Inode reuse across volumes.** Recovery matches on the inode, not the device (a mounted
    volume gets a new device number at every mount on macOS). On a move across disks the
    destination inode is a new one, so the match falls back to size and modification time with
    the source gone. A stranger of the same size and time at the destination name, with the
-   source deleted by someone else, would be taken as the moved file and made undoable; undo
-   then checks identity again before it moves anything, so the worst case is an undo of a
-   file the user already replaced, refused as "changed since". Within one volume the inode
+   source deleted by someone else, would be taken as the moved file and made undoable. Recovery
+   records the identity it finds at the destination, so undo's own identity check passes: the
+   worst case is that `cubby undo` moves that look-alike file back to the source name. Nothing
+   is overwritten (undo refuses to clobber) and the move can be reversed by hand. Within one volume the inode
    test is stricter: for a stranger to carry the same inode, the source would have to be
    deleted and its inode number reused at exactly that destination name inside the crash
    window. Held by `test_a_look_alike_at_the_destination_is_not_the_file_while_the_source_stands`,
    `test_a_stranger_at_the_destination_with_the_source_gone_is_not_taken_as_moved` and
-   `test_a_new_file_reusing_the_name_is_not_taken_for_a_modified_one`.
+   `test_a_new_file_reusing_the_name_is_not_taken_for_a_modified_one` for strangers of a
+   different size or time, or with the source still present. The residual case itself (same
+   size and time, source gone, across disks) is not held by a test.
 4. **A journal that cannot be written does not stop the sort.** Files move with a warning and
    the run is not marked clean; a crash in that state is the pre-0.5 window.
    `test_a_journal_that_cannot_take_the_intents_does_not_stop_the_sort`.
