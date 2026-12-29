@@ -106,6 +106,38 @@ def test_a_mutation_round_present_as_heading_or_table_row_passes(rc, tmp_path):
     assert rc.check(root) == []
 
 
+def _with_header(register, header):
+    return header + "\n\n" + register
+
+
+def test_a_header_citing_a_release_older_than_the_latest_log_row_is_a_problem(rc, tmp_path):
+    register = _with_header(_row("v1.2.3"), "Last reviewed: 2026-12-01, at release 1.2.2.")
+    problems = rc.check(_project(tmp_path, register))
+    assert len(problems) == 1
+    assert "1.2.2" in problems[0]
+    assert "1.2.3" in problems[0]
+
+
+def test_a_header_citing_the_latest_release_passes(rc, tmp_path):
+    register = _with_header(_row("v1.2.3"), "Last reviewed: 2026-12-29, at release 1.2.3.")
+    assert rc.check(_project(tmp_path, register)) == []
+
+
+def test_the_latest_row_is_found_by_version_not_by_position(rc, tmp_path):
+    log = _row("v1.2.3") + "| 2026-09-01 | v1.10.0 | PASS | none |\n"
+    register = _with_header(log, "Last reviewed: 2026-12-29, at release 1.2.3.")
+    problems = rc.check(_project(tmp_path, register, version="1.10.0"))
+    assert len(problems) == 1
+    assert "1.10.0" in problems[0]
+
+
+def test_a_register_without_a_release_in_its_header_is_a_problem(rc, tmp_path):
+    register = _with_header(_row(), "Last reviewed: 2026-12-29.")
+    problems = rc.check(_project(tmp_path, register))
+    assert len(problems) == 1
+    assert "header" in problems[0]
+
+
 def test_the_script_exits_1_and_names_the_problem(tmp_path):
     root = _project(tmp_path, "See `docs/nope.md`.\n\n" + _row("v0.0.1"))
     done = subprocess.run(
