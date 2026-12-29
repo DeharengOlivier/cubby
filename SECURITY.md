@@ -51,8 +51,8 @@ that source and nothing else (needs git and [uv](https://docs.astral.sh/uv/)):
 
 ```sh
 git clone https://github.com/DeharengOlivier/cubby.git && cd cubby
-git checkout v0.5.1
-gh release download v0.5.1 -p SHA256SUMS    # or download it from the release page
+git checkout v0.5.2
+gh release download v0.5.2 -p SHA256SUMS    # or download it from the release page
 scripts/rebuild.sh --against SHA256SUMS
 ```
 

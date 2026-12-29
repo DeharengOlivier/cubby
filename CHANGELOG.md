@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-29
+
 ### Fixed
 - After a crash of a file move across disks, a stale mark no longer vouches for a foreign
   folder that took the file's name: the intent now records whether the source is a file or a
@@ -585,7 +587,8 @@ after upgrading, then `cubby install` again to refresh the agent unit.
 - Portable `install.sh` / `uninstall.sh`.
 - Test suite covering the engine, adapters, use cases and CLI, plus a fuzz test.
 
-[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.2
 [0.5.1]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.1
 [0.5.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.0
 [0.4.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.4.0

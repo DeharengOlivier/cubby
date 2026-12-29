@@ -15,4 +15,4 @@ Architecture (dependencies point inward):
 * ``cli`` is the entry point that wires everything together.
 """
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
