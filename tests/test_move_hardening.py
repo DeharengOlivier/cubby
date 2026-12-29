@@ -454,3 +454,126 @@ def test_a_marked_look_alike_that_is_not_the_copy_is_kept_and_nothing_is_deleted
     assert source.read_text() == "a different file with the same name"
     assert (source.parent / "a (1).txt").read_text() == "payload"
     assert _listing(source.parent) == ["a (1).txt", "a.txt"]
+
+
+# --- review of PR 64, second round --------------------------------------------
+
+
+def test_a_stale_mark_never_vouches_for_a_foreign_file_that_took_the_name(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    intent = Intent("r1", 0, "move", source, destination, identity(source))
+    journal.intend([intent])
+    marker_path(destination).touch()  # the crash came between the mark and the link
+    destination.write_text("someone else's much longer file")  # another program took the name
+    source.unlink()  # the user deleted the file (after, so the two never share an inode number)
+
+    result = recover(journal, full=True)
+
+    assert (result.moved, result.withdrawn) == (0, 1)
+    assert destination.read_text() == "someone else's much longer file"
+    assert not marker_path(destination).exists()
+    assert undo_run(journal).restored == 0
+
+
+def test_a_mark_still_vouches_for_the_copy_a_finished_file_move_made(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    journal.intend([Intent("r1", 0, "move", source, destination, identity(source))])
+    shutil.copy2(source, destination)  # what the copying move wrote
+    marker_path(destination).touch()
+    source.unlink()
+
+    assert recover(journal, full=True).moved == 1
+    assert _listing(destination.parent) == ["a.txt"]
+
+
+def test_a_stale_mark_never_vouches_for_a_file_where_a_folder_was_moved(tmp_path):
+    journal = _journal(tmp_path)
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    journal.intend([Intent("r1", 0, "move", source, destination, identity(source))])
+    marker_path(destination).touch()
+    destination.write_text("a file, not the folder")
+    shutil.rmtree(source)
+
+    assert recover(journal, full=True).withdrawn == 1
+
+
+def test_an_undo_cut_under_a_numbered_name_is_finished_by_the_next_undo(tmp_path):
+    journal, source, destination = _pending(tmp_path, "a.txt")
+    source.write_text("another file that owns the name")
+    numbered = source.with_name("a (1).txt")
+    shutil.copy2(destination, numbered)  # the first undo placed its copy here, then was cut
+    marker_path(numbered).touch()
+    shutil.copy2(destination, partial_path(numbered))
+
+    result = undo_run(journal)
+
+    assert (result.restored, result.failed) == (1, [])
+    assert _listing(source.parent) == ["a (1).txt", "a.txt"]
+    assert source.read_text() == "another file that owns the name"
+    assert numbered.read_text() == "payload"
+    assert not destination.exists()
+
+
+def test_an_undo_cut_mid_copy_under_a_numbered_name_leaves_no_hidden_entry(tmp_path):
+    journal, source, _ = _pending(tmp_path, "a.txt")
+    source.write_text("another file that owns the name")
+    numbered = source.with_name("a (1).txt")
+    partial_path(numbered).write_text("pay")
+
+    assert undo_run(journal).restored == 1
+    assert _listing(source.parent) == ["a (1).txt", "a.txt"]
+    assert numbered.read_text() == "payload"
+
+
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EINVAL])
+def test_a_filesystem_that_answers_enosys_or_einval_to_a_link_falls_back(
+    tmp_path, monkeypatch, code
+):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+
+    def no_link(*_args, **_kwargs):
+        raise OSError(code, "not supported here")
+
+    monkeypatch.setattr("os.link", no_link)
+    filesystem._copy_move_file(source, destination)
+
+    assert destination.read_text() == "payload"
+    assert not source.exists()
+    assert _listing(destination.parent) == ["a.txt"]
+
+
+def test_a_failing_cleanup_does_not_mask_the_error_nor_skip_the_mark(tmp_path, monkeypatch):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    partial = partial_path(destination)
+    real_discard = filesystem.discard_partial
+
+    def place(partial_arg, destination_arg):
+        marker_path(destination_arg).touch()
+        raise PermissionError(errno.EACCES, "the original error")
+
+    def discard(path):
+        if path == partial and partial.exists():
+            raise OSError(errno.EIO, "cannot remove the partial")
+        return real_discard(path)
+
+    monkeypatch.setattr(filesystem, "_place", place)
+    monkeypatch.setattr(filesystem, "discard_partial", discard)
+
+    with pytest.raises(PermissionError) as raised:
+        filesystem._copy_move_file(source, destination)
+
+    assert any("cannot remove the partial" in note for note in raised.value.__notes__)
+    assert not marker_path(destination).exists()
+    assert source.read_text() == "payload"
