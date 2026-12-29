@@ -8,7 +8,7 @@ These tests kill a real child process at chosen points of a sort (``os._exit``,
 which skips every cleanup, and SIGKILL) and then run the real ``cubby undo``.
 A kill leaves the page cache intact, so the tests prove the ordering of the
 steps, not that the disk kept the intents: the fsync before the first move is
-pinned separately, in ``test_intents_are_fsynced_before_the_first_move``.
+pinned separately, in ``test_write_ahead.py::test_intents_are_fsynced_before_the_first_move``.
 """
 
 from __future__ import annotations
