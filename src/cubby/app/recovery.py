@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.filesystem import (
+    Identity,
     discard_partial,
     files_identical,
     identity,
@@ -232,7 +233,30 @@ def _copy_vouched_for(intent: Intent, *, source_there: bool) -> bool:
         and not source_there
         and _lexists(marker_path(intent.destination))
         and _lexists(intent.destination)
+        and _looks_like_the_copy(intent.destination, intent.ident)
     )
+
+
+#: How far a copy's time may differ from its source's (FAT and exFAT keep two-second steps).
+_TIME_STEP_NS = 2_000_000_000
+
+
+def _looks_like_the_copy(destination: Path, ident: Identity) -> bool:
+    """Whether what stands at ``destination`` still fits the file or folder the move planned.
+
+    A stale mark (the crash came between the mark and the placement) must not
+    vouch for something another program put at the name once the source was
+    gone. A copy keeps its source's size and time (``copy2``), so a file or link
+    is matched on both; a folder can only be told from a non-folder, as its
+    identity records a file near its top, not the folder itself.
+
+    Raises:
+        OSError: The destination cannot be examined.
+    """
+    info = destination.lstat()
+    if stat.S_ISDIR(info.st_mode):
+        return True
+    return info.st_size == ident[2] and abs(info.st_mtime_ns - ident[3]) < _TIME_STEP_NS
 
 
 def _settle(journal: Journal, intent: Intent) -> bool:

@@ -168,8 +168,8 @@ intents; the fsync before the first move is pinned by a separate test.
    watched folder, a partial or a placed copy with its `.placed` mark while the filed copy is
    still whole. The next `cubby undo` of that entry removes the partial, and deletes the filed
    copy only if the file at the original name holds all of it byte for byte (else it keeps
-   both and files a numbered name); a crash in the middle of removing a filed folder leaves it
-   changed, so that undo reports it as changed and leaves it for the user. Held by
+   both and files a numbered name; the numbered names an undo would try are looked at too, so a crash while filing under `a (1).txt` is finished by the next undo); a crash in the middle of removing a filed folder leaves it
+   changed, so that undo reports it as changed and leaves it for the user; (g) after a crash, recovery journals a copying move whose mark stands and whose source is gone only if what stands at the destination still has the planned size and time (two-second steps, for FAT) or is a folder; a folder cannot be matched more closely, so a foreign folder put at the name of a moved folder in that window is still taken as the copy. Held by
    `tests/test_move_hardening.py` and `tests/test_cross_device_crash.py` (child process killed
    mid-copy and before the source delete, file and folder, exit and SIGKILL, then the next
    run and `cubby undo`) and `tests/test_cross_device_move.py`.

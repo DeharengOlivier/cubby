@@ -322,7 +322,17 @@ def same_file(path: Path, recorded: Identity) -> bool:
 _MAX_NAME_RACES = 100
 
 #: Errors after which a hard link cannot be the way to move a file.
-_NO_LINK = frozenset({errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP, errno.EOPNOTSUPP})
+_NO_LINK = frozenset(
+    {
+        errno.EXDEV,
+        errno.EPERM,
+        errno.EMLINK,
+        errno.ENOTSUP,
+        errno.EOPNOTSUPP,
+        errno.ENOSYS,
+        errno.EINVAL,
+    }
+)
 
 
 def _moved_after_all(source: Path, destination: Path) -> bool:
@@ -515,6 +525,20 @@ def _link_into_place(partial: Path, destination: Path) -> None:
         raise
 
 
+def _discard_after_failure(error: BaseException, *leftovers: Path) -> None:
+    """Remove what a failed copying move left, without hiding ``error``.
+
+    Every leftover is tried even if an earlier one cannot be removed, and a
+    removal that fails is added to ``error`` as a note: the error that ended the
+    move stays the one the caller sees.
+    """
+    for leftover in leftovers:
+        try:
+            discard_partial(leftover)
+        except OSError as cleanup:
+            error.add_note(f"{leftover} could not be removed either ({cleanup})")
+
+
 def _copy_move_file(source: Path, destination: Path) -> None:
     """Move a file across disks: write beside the destination, flush, rename, delete.
 
@@ -527,9 +551,8 @@ def _copy_move_file(source: Path, destination: Path) -> None:
     try:
         _copy_and_sync(str(source), str(partial))
         _place(partial, destination)
-    except BaseException:
-        discard_partial(partial)
-        discard_partial(marker_path(destination))
+    except BaseException as exc:
+        _discard_after_failure(exc, partial, marker_path(destination))
         raise
     try:
         source.unlink()
@@ -568,9 +591,8 @@ def _move_folder(source: Path, destination: Path) -> None:
         for folder, _, _ in os.walk(partial):
             _fsync_path(Path(folder))
         _place(partial, destination)
-    except BaseException:
-        discard_partial(partial)
-        discard_partial(marker_path(destination))
+    except BaseException as exc:
+        _discard_after_failure(exc, partial, marker_path(destination))
         raise
     shutil.rmtree(source)
     discard_partial(marker_path(destination))

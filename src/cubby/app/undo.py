@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,9 +44,11 @@ def _restore(entry: Entry) -> str:
         OSError: The file could not be put back; nothing was changed.
     """
     entry.source.parent.mkdir(parents=True, exist_ok=True)
-    if entry.op != "dedupe" and _finish_interrupted_undo(entry):
-        _remove_emptied(entry.destination.parent, entry.source.parent)
-        return entry.source.name
+    if entry.op != "dedupe":
+        finished = _finish_interrupted_undo(entry)
+        if finished is not None:
+            _remove_emptied(entry.destination.parent, entry.source.parent)
+            return finished.name
     target = unique_destination(entry.source.parent, entry.source.name)
     if entry.op == "dedupe":
         # The run deleted this duplicate because the same bytes were already
@@ -59,31 +61,47 @@ def _restore(entry: Entry) -> str:
     return target.name
 
 
-def _finish_interrupted_undo(entry: Entry) -> bool:
-    """Settle what an earlier undo of ``entry``, cut by a crash, left at the original name.
+def _finish_interrupted_undo(entry: Entry) -> Path | None:
+    """Settle what an earlier undo of ``entry``, cut by a crash, left beside the original name.
 
-    An undo across disks copies to a partial name beside the original, places the
-    copy, then deletes the filed one; it is not journaled, so nothing but this
-    look at the files can tell. A partial is always removed (the filed copy is
-    whole). A mark stays only while a file placed by that undo can be vouched for:
-    when the file at the original name holds, byte for byte, everything of the filed
-    copy, the filed copy is deleted and the undo is complete (True). Anything else
-    at the name is someone's file: it is left, the mark goes, and the undo goes on
-    as usual (filing under a numbered name).
+    An undo across disks copies to a partial name beside the name it files under,
+    places the copy, then deletes the filed one; it is not journaled, so nothing
+    but this look at the files can tell. That name is the original, or, when the
+    original was taken, the first free numbered one (``a (1).txt``): each name an
+    undo would try is looked at, in order, up to the first that is free. A partial
+    is always removed (the filed copy is whole). A mark stays only while a file
+    placed by that undo can be vouched for: when the file at its name holds, byte
+    for byte, everything of the filed copy, the filed copy is deleted and the undo
+    is complete (the name is returned). Anything else at a name is someone's file:
+    it is left, the mark goes, and the next name is looked at. None when no undo
+    was finished.
 
     Raises:
         OSError: A leftover could not be examined or removed.
     """
     original = entry.source
-    discard_partial(partial_path(original))
-    marker = marker_path(original)
-    if not _still_there(marker):
-        return False
-    finished = _still_there(original) and held_by(entry.destination, original)
-    if finished:
-        discard_partial(entry.destination)
-    discard_partial(marker)
-    return finished
+    for candidate in _names_an_undo_would_try(original):
+        discard_partial(partial_path(candidate))
+        marker = marker_path(candidate)
+        placed = _still_there(marker)
+        finished = placed and _still_there(candidate) and held_by(entry.destination, candidate)
+        if finished:
+            discard_partial(entry.destination)
+        discard_partial(marker)
+        if finished:
+            return candidate
+        if not _still_there(candidate):
+            return None
+    return None  # unreachable: the sequence ends at a free name
+
+
+def _names_an_undo_would_try(original: Path) -> Iterator[Path]:
+    """``original``, then ``a (1).txt``, ``a (2).txt``... as ``unique_destination`` numbers them."""
+    yield original
+    counter = 1
+    while True:
+        yield original.with_name(f"{original.stem} ({counter}){original.suffix}")
+        counter += 1
 
 
 def _remove_emptied(folder: Path, top: Path) -> None:
