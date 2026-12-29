@@ -1,7 +1,7 @@
-"""Reproducers for the independent review of pull request 2.
+"""Parser isolation, journal and logging hardening, and the agent's service units.
 
-Each test failed on the reviewed commit; the review record is on the pull
-request.
+Origin: reproducers from the independent review of pull request 2; each test failed
+on the reviewed commit.
 """
 
 from __future__ import annotations

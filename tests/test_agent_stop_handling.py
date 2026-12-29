@@ -1,6 +1,6 @@
-"""Reproducers and pins for the independent review of pull request 4.
+"""How the agent stops: stop flag, signals, and the time its service unit grants.
 
-The review record is on the pull request.
+Origin: reproducers and pins from the independent review of pull request 4.
 """
 
 from __future__ import annotations

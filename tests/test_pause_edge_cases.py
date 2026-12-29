@@ -1,6 +1,6 @@
-"""Reproducers for the independent review of pull request 5.
+"""Edge cases of pausing the agent.
 
-The review record is on the pull request.
+Origin: reproducers from the independent review of pull request 5.
 """
 
 from __future__ import annotations

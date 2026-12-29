@@ -1,4 +1,7 @@
-"""Reproducers for the independent review of PR 33 (status readiness and run time)."""
+"""Readiness checked with the settings the agent reports, falling back to its unit.
+
+Origin: reproducers from the independent review of PR 33 (status readiness and run time).
+"""
 
 from __future__ import annotations
 
