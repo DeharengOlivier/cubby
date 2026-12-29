@@ -158,10 +158,30 @@ moves them, then writes the move lines. Nothing to do by hand:
   only costs a full read).
 - `cubby history` shows a crashed run once it has been settled, so run `cubby undo` (or wait
   for the next pass) rather than judging from `history` alone.
-- Not covered: a move across disks cut in the middle of copying a folder leaves a partial copy
-  at the destination and the original in place; delete the partial copy by hand.
+- Not covered: a move across disks cut in the middle of the copy. `shutil.move` copies
+  straight to the destination name, so a file (not only a folder) is left half written under
+  its real name in the category folder, with the original still in place. Recovery sees the
+  source present and no matching identity, withdraws the intent and removes nothing. To find
+  it: after a crash with the watched folder and a category folder on different disks, look for
+  a file in the category folder that is smaller than the file of the same name in the watched
+  folder (`ls -l` both, or `cmp`), and delete the partial copy by hand; the next pass moves the
+  original again. On one disk the move is a rename or a link and cannot be cut this way.
+- A file that was written to between being planned and being moved is still recovered: the
+  intent is read again just before the group moves, and recovery also accepts the same inode
+  with a changed size or time once the source name is gone. A file whose identity could not be
+  read at all (the source vanished or was unreadable when the group was flushed) is never
+  taken as moved: it stays where it is and is not undoable.
 
 ## 4. Roll back to a previous version
+
+### From 0.5 to 0.4
+
+Before downgrading, run `cubby undo` (or let one 0.5 agent pass run, or `cubby run`) so that no
+unfinished intent is left in the journal: 0.4 cannot recover intents, and its compaction drops a
+run whose only lines are intents, so a file moved just before a crash would no longer be
+undoable. Then follow the steps below with `@v0.4.0`. 0.4 skips the `intent` and `void` lines
+and reads the completed moves as before (checked against the vendored 0.3.0 and 0.4.0 readers,
+`tests/test_write_ahead.py`). When rolling forward again, 0.5 settles whatever 0.4 left.
 
 ### From 0.4 to 0.3
 
