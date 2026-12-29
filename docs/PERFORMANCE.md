@@ -288,6 +288,28 @@ run, as a check of how much the load moves it:
   not a defect that shows idle. No change was made to `history`; the next step stays the
   per-run index in the table below.
 
+## Write-ahead journal
+
+Every move is now announced (an intent line) before it is made, in groups of up to 64 files or
+1 s, with one fsync per group, so a crash between a rename and its journal line is recoverable.
+A journal holds about twice as many lines per move. Before and after, same VM (16 cores, load
+average 90 to 105 from other jobs, so read the ratios), benchmark suite at the merge base
+against this branch, milliseconds:
+
+| Measure | Before p50 | After p50 | After p95 |
+|---|---|---|---|
+| Sort pass, 1 000 files | 245 | 395 | n/a |
+| `cubby run`, 1 000 files | 469 | 636 | 705 |
+| `cubby undo` on a large journal | 530 | 590 | 627 |
+| `cubby history` on a large journal | 420 | 416 | n/a |
+| Idle pass | 0.4 | 1.1 | n/a |
+| One move | 0.2 | 0.1 | n/a |
+
+The cost is the fsync per group: 0.15 to 0.18 s per 1 000-file pass. Every figure stays within
+the budgets above. Undo and the first run read the journal for unfinished intents; lines that
+cannot hold one are skipped without parsing, which removed a 0.4 s regression found on the
+first measurement. Memory: a pass holds up to 64 planned moves at a time.
+
 ## Compaction remembered across processes
 
 `Journal.compact` now writes `journal.jsonl.compacted` (the journal's size and inode) after
