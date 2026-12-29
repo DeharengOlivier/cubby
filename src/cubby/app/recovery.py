@@ -105,6 +105,23 @@ def _two_names(source: Path, destination: Path) -> bool:
     return (old.st_dev, old.st_ino) == (new.st_dev, new.st_ino)
 
 
+def _is_the_kept_copy(intent: Intent) -> bool:
+    """Whether a regular file of the duplicate's size stands where the copy was kept.
+
+    The duplicate was deleted only after its bytes matched the kept copy, so the
+    copy has the size the source had at the flush. Anything else at the name (a
+    folder, a longer file) means the source was removed by someone else, and no
+    deletion is recorded: undo would otherwise recreate a file the user deleted.
+
+    Raises:
+        OSError: The destination cannot be examined.
+    """
+    if intent.ident is None or not _lexists(intent.destination):
+        return False
+    info = intent.destination.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_size == intent.ident[2]
+
+
 def _joined(intent: Intent) -> bool:
     return _two_names(intent.source, intent.destination)
 
@@ -117,7 +134,7 @@ def _settle(journal: Journal, intent: Intent) -> bool:
     """
     source_there = _lexists(intent.source)
     if intent.op == "dedupe":
-        if not source_there and _lexists(intent.destination):
+        if not source_there and _is_the_kept_copy(intent):
             _complete(journal, intent)
             return True
     elif _arrived(
