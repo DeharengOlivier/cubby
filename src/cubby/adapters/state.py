@@ -15,10 +15,11 @@ owner only.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,48 @@ def append_line(path: Path, line: str) -> None:
         handle.write(line if line.endswith("\n") else line + "\n")
 
 
+def append_lines_durable(path: Path, lines: Sequence[str]) -> None:
+    """Append ``lines`` in one write and do not return before they are on disk.
+
+    For records that must outlive a crash that happens right after: a power
+    loss or a kill leaves either all of them or a truncated last line. A last
+    line left unfinished by an earlier crash is ended first, so the new lines
+    never glue onto it. One ``fsync`` covers the whole group, which is what
+    makes journaling a group of moves cost one disk flush instead of one each.
+
+    Raises:
+        OSError: The file could not be created, written or flushed.
+    """
+    ensure_parent(path)
+    text = "".join(line.removesuffix("\n") + "\n" for line in lines)
+    created = not path.exists()
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, PRIVATE_FILE)
+    try:
+        size = os.fstat(fd).st_size
+        if size:
+            os.lseek(fd, size - 1, os.SEEK_SET)  # appends still go to the end
+            if os.read(fd, 1) != b"\n":
+                text = "\n" + text
+        data = text.encode("utf-8")
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if created:
+        _fsync_folder(path.parent)
+
+
+def _fsync_folder(folder: Path) -> None:
+    """Make a new directory entry durable: a file created is not safe until its folder is."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace_text(path: Path, text: str) -> None:
     """Replace ``path``'s content atomically: staged beside it, then swapped.
 
@@ -132,21 +175,23 @@ def read_lines(path: Path) -> list[str]:
     return [line for line in raw.split("\n") if line.strip()]
 
 
-def iter_lines(path: Path) -> Iterator[str]:
+def iter_lines(path: Path, start: int = 0) -> Iterator[str]:
     """The lines :func:`read_lines` returns, read one at a time.
 
     For a file too large to hold whole. The file is decoded as ``read_lines``
     decodes it (UTF-8, damage replaced, ``\\r`` and ``\\r\\n`` read as ``\\n``)
-    and split on ``\\n`` only, for the same reason.
+    and split on ``\\n`` only, for the same reason. ``start`` is a byte offset
+    at the beginning of a line, to read only what was appended since.
 
     Raises:
         OSError: The file exists but cannot be read.
     """
     try:
-        handle = path.open(encoding="utf-8", errors="replace")
+        raw = path.open("rb")
     except FileNotFoundError:
         return
-    with handle:
+    raw.seek(start)
+    with io.TextIOWrapper(raw, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             stripped = line.removesuffix("\n")
             if stripped.strip():

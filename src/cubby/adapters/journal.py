@@ -9,10 +9,23 @@ Format (version 2), one JSON object per line, appended as each move happens::
     {"v": 2, "run": "<id>", "seq": 1, "op": "dedupe", "from": "...", "to": "..."}
     {"v": 2, "run": "<id>", "seq": 0, "op": "restored"}
     {"v": 2, "run": "<id>", "seq": 1, "op": "gone"}
+    {"v": 2, "run": "<id>", "seq": 2, "op": "intent", "from": "...", "to": "...", "id": [...]}
+    {"v": 2, "run": "<id>", "seq": 2, "op": "void"}
 
 - A move is recorded right after it happens, not at the end of the run, so a
   run that fails or is killed part way still leaves every completed move
   undoable.
+- A move is also announced before it happens. The sorter writes the ``intent``
+  of a group of moves (about 64) and flushes them to disk with one ``fsync``,
+  then moves the files, then writes each ``move`` as above. The ``move`` of a
+  seq completes its intent; ``void`` withdraws an intent whose file did not
+  move. A crash between the move and its ``move`` line leaves an intent with
+  no completion: ``cubby.app.recovery`` looks at the filesystem, at the start
+  of the next pass and of every undo, and writes the completion or the
+  ``void``. ``id`` of an intent is the source's identity before the move.
+- Readers of 0.3 and 0.4 skip an op they do not know, so they read a journal
+  with intents as one without: the moves they see are the completions. They
+  cannot recover an unfinished intent; the next 0.5 run or undo does.
 - ``dedupe`` records a duplicate that was deleted because a byte-identical copy
   already sat at ``to``; undoing it copies ``to`` back to ``from``.
 - Undo never rewrites history: it appends ``restored`` (put back) or ``gone``
@@ -32,7 +45,7 @@ import hashlib
 import json
 import os
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +60,10 @@ KEEP_RUNS = 200
 #: Beside the journal: its size after the last compaction and its inode, so the next
 #: process (a new ``cubby run``) need not read a journal that cannot shrink.
 HINT_SUFFIX = ".compacted"
+
+#: Beside the journal: its size and inode when every intent before that size was
+#: resolved, so the next pass looks for unfinished intents after that offset only.
+CLEAN_SUFFIX = ".clean"
 
 MoveOp = Literal["move", "dedupe"]
 Resolution = Literal["restored", "gone"]
@@ -78,6 +95,20 @@ class Entry:
     destination: Path  # where the run put it (or the kept copy, for dedupe)
     # The destination's identity right after the move; None before 0.3. Undo
     # compares it, so it never moves a different file found under that name.
+    ident: Identity | None = None
+
+
+@dataclass(frozen=True)
+class Intent:
+    """A move announced to the journal before it was made."""
+
+    run: str
+    seq: int
+    op: MoveOp
+    source: Path
+    destination: Path
+    # The source's identity before the move: a rename keeps it, so recovery
+    # recognises the file at the destination by it. None when it could not be read.
     ident: Identity | None = None
 
 
@@ -129,6 +160,42 @@ class Journal:
                 **({"id": list(entry.ident)} if entry.ident else {}),
             }
         )
+
+    def intend(self, intents: Sequence[Intent]) -> None:
+        """Announce moves before making them; returns once they are on disk.
+
+        One flush covers the group, whatever its size.
+
+        Raises:
+            OSError: The intents could not be written or flushed. None of the
+                moves may be made as if they had been.
+        """
+        state.append_lines_durable(
+            self.path,
+            [
+                json.dumps(
+                    {
+                        "v": VERSION,
+                        "run": i.run,
+                        "seq": i.seq,
+                        "op": "intent",
+                        "from": str(i.source),
+                        "to": str(i.destination),
+                        "kind": i.op,
+                        **({"id": list(i.ident)} if i.ident else {}),
+                    }
+                )
+                for i in intents
+            ],
+        )
+
+    def void(self, run: str, seq: int) -> None:
+        """Withdraw the intent ``seq`` of ``run``: its file did not move.
+
+        Raises:
+            OSError: The journal could not be written.
+        """
+        self._append({"run": run, "seq": seq, "op": "void"})
 
     def settle(self, entry: Entry, resolution: Resolution) -> None:
         """Mark ``entry`` as dealt with by an undo.
@@ -196,6 +263,56 @@ class Journal:
         if not 0 <= size <= stat.st_size or inode != stat.st_ino:
             return 0
         return size
+
+    # --- unfinished intents --------------------------------------------------
+
+    @property
+    def _clean_path(self) -> Path:
+        return self.path.with_name(self.path.name + CLEAN_SUFFIX)
+
+    def clean_offset(self) -> int:
+        """Where to start looking for unfinished intents: 0 (everywhere) when unknown.
+
+        The mark names the file it describes by its inode, which a rewrite
+        changes, and cannot exceed its size, which only grows by appending. A
+        missing, damaged or stale mark is 0: the cost is a longer read, never
+        a missed intent.
+        """
+        try:
+            parts = self._clean_path.read_text("ascii").split()
+            size, inode = (int(part) for part in parts)
+            stat = self.path.stat()
+        except (OSError, ValueError):
+            return 0
+        return size if 0 <= size <= stat.st_size and inode == stat.st_ino else 0
+
+    def mark_clean(self) -> None:
+        """Record that every intent written so far is resolved.
+
+        Raises:
+            OSError: The mark could not be written (the next pass reads more).
+        """
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return
+        state.replace_text(self._clean_path, f"{stat.st_size} {stat.st_ino}\n")
+
+    def unfinished(self, start: int = 0) -> list[Intent]:
+        """The intents from byte ``start`` on that nothing completed, withdrew or settled.
+
+        Raises:
+            OSError: The journal exists but cannot be read.
+        """
+        waiting: dict[tuple[str, int], Intent] = {}
+        for line in state.iter_lines(self.path, start):
+            for run, seq, op, source, destination, ident, kind in _records(line):
+                if op == "intent":
+                    intent = Intent(run, seq, kind, Path(source), Path(destination), ident)
+                    waiting[run, seq] = intent
+                else:
+                    waiting.pop((run, seq), None)
+        return list(waiting.values())
 
     # --- reading -------------------------------------------------------------
 
@@ -291,6 +408,7 @@ class _RunCensus:
     moved: bool = False
     unsettled: set[int] = field(default_factory=set)  # moves not settled so far
     settled: set[int] = field(default_factory=set)
+    announced: set[int] = field(default_factory=set)  # intents nothing resolved so far
 
 
 class _Census:
@@ -307,8 +425,16 @@ class _Census:
 
     def add(self, line: str) -> None:
         self.keys.add(_run_of(line))
+        if '"intent"' in line or '"void"' in line:
+            for run_id, seq, op, *_ in _records(line):
+                run = self.runs.setdefault(run_id, _RunCensus())
+                if op == "intent":
+                    run.announced.add(seq)
+                else:
+                    run.announced.discard(seq)
         for run_id, seq, op, *_ in _fields(line):
             run = self.runs.setdefault(run_id, _RunCensus())
+            run.announced.discard(seq)
             if op == "move" or op == "dedupe":  # noqa: PLR1714 - as in _run_from
                 run.moved = True
                 if seq not in run.settled:
@@ -318,9 +444,12 @@ class _Census:
                 run.unsettled.discard(seq)
 
     def worth_keeping(self, recent: int) -> set[str | None]:
-        """The ``recent`` last runs with moves, and every run with a move left to undo."""
+        """The ``recent`` last runs with moves, and every run with a move left to undo.
+
+        A run with an intent nothing resolved stays too: its file may have moved.
+        """
         with_moves = [run_id for run_id, run in self.runs.items() if run.moved]
-        pending = (run_id for run_id in with_moves if self.runs[run_id].unsettled)
+        pending = (run_id for run_id, run in self.runs.items() if run.unsettled or run.announced)
         keep: set[str | None] = {*with_moves[-recent:], *pending}
         return keep
 
@@ -391,6 +520,42 @@ def _fields(line: str) -> Iterator[_Fields]:
             yield str(record["run"]), _seq(record["seq"]), op, "", "", None
     except (KeyError, TypeError, ValueError):
         return
+
+
+def _records(line: str) -> Iterator[tuple[str, int, str, str, str, Identity | None, MoveOp]]:
+    """What :meth:`Journal.unfinished` reads of a line.
+
+    ``(run, seq, op, source, destination, ident, kind)``: an ``intent`` with its
+    paths, identity and kind, or ``void``, ``move``, ``dedupe``, ``restored`` or
+    ``gone`` (what resolves an intent) with the paths left empty. Anything
+    malformed yields nothing, as in :func:`_fields`.
+    """
+    try:
+        record = state.parse_json(line)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(record, dict) or record.get("v") != VERSION:
+        return
+    try:
+        op = record["op"]
+        if op == "intent":
+            kind = record["kind"]
+            if kind in ("move", "dedupe"):
+                yield (
+                    str(record["run"]),
+                    _seq(record["seq"]),
+                    "intent",
+                    _path(record["from"]),
+                    _path(record["to"]),
+                    _identity(record.get("id")),
+                    kind,
+                )
+        elif op == "void":
+            yield str(record["run"]), _seq(record["seq"]), "void", "", "", None, "move"
+    except (KeyError, TypeError, ValueError):
+        return
+    for run_id, seq, resolved, *_ in _fields(line):
+        yield run_id, seq, resolved, "", "", None, "move"
 
 
 def _identity(value: object) -> Identity | None:

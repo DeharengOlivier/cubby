@@ -9,7 +9,7 @@ import os
 import shutil
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -147,20 +147,22 @@ def resolve_inside(root: Path, destination: Path) -> Path:
     return resolved
 
 
-def unique_destination(dest_dir: Path, name: str) -> Path:
+def unique_destination(dest_dir: Path, name: str, reserved: Container[Path] = ()) -> Path:
     """Pick a non-clobbering path inside ``dest_dir`` for ``name``.
 
     If ``name`` already exists, insert `` (1)``, `` (2)`` ... before the suffix.
+    A path in ``reserved`` counts as taken: a destination a plan has given out
+    to a file that has not moved yet.
     """
     candidate = dest_dir / name
-    if not _taken(candidate):
+    if not _taken(candidate) and candidate not in reserved:
         return candidate
     stem = candidate.stem
     suffix = candidate.suffix
     counter = 1
     while True:
         candidate = dest_dir / f"{stem} ({counter}){suffix}"
-        if not _taken(candidate):
+        if not _taken(candidate) and candidate not in reserved:
             return candidate
         counter += 1
 
@@ -437,6 +439,119 @@ def duplicate_in(path: Path, folder: Path, name: str) -> Path | None:
     return None
 
 
+@dataclass(frozen=True)
+class PlannedMove:
+    """Where :func:`plan_move` will put a file, decided before anything moves.
+
+    The journal records this before the move, so a crash between the move and
+    its journal line leaves a way back. ``folder`` and ``name`` are kept to
+    plan again when the destination is taken in the meantime.
+    """
+
+    source: Path
+    destination: Path
+    op: Literal["move", "dedupe"]
+    folder: Path
+    name: str
+    source_ident: Identity | None  # of ``source`` before the move, for recovery
+
+
+def plan_move(
+    path: Path,
+    category_dir: Path,
+    *,
+    root: Path,
+    dedupe: bool = False,
+    rename_to: str | None = None,
+    reserved: dict[Path, Path] | None = None,
+) -> PlannedMove:
+    """Decide where :func:`execute_move` will put ``path``, and prepare the folder.
+
+    The rules are those of :func:`move_into`. ``reserved`` maps each destination
+    already planned for a file that has not moved yet to that file, so a group of
+    plans never gives one name twice, and a duplicate of a file planned just
+    before it is still deleted as such. It is updated with this plan.
+
+    Raises:
+        ValueError: The destination or the new name would escape ``root``.
+        OSError: The folder could not be made.
+    """
+    taken = {} if reserved is None else reserved
+    target_name = safe_component(rename_to, field="rename_to") if rename_to else path.name
+    resolve_inside(root, category_dir)
+    _make_folder(category_dir, root)
+    ident = identity(path)
+    if dedupe:
+        same_name = duplicate_in(path, category_dir, target_name)
+        if same_name is None:
+            pending = taken.get(category_dir / target_name)
+            if pending is not None and files_identical(path, pending):
+                same_name = category_dir / target_name
+        if same_name is not None:
+            return PlannedMove(path, same_name, "dedupe", category_dir, target_name, ident)
+    destination = unique_destination(category_dir, target_name, taken)
+    taken[destination] = path
+    return PlannedMove(path, destination, "move", category_dir, target_name, ident)
+
+
+def execute_move(
+    plan: PlannedMove,
+    *,
+    root: Path,
+    dedupe: bool,
+    announce: Callable[[PlannedMove], None],
+) -> Moved:
+    """Do what ``plan`` says; when the world changed, plan again and ``announce`` it.
+
+    A name taken since the plan, or a duplicate that is no longer one, makes a
+    new plan. ``announce`` is called with it before it is carried out, so the
+    caller can journal it durably first.
+
+    Raises:
+        ValueError: The destination would escape ``root``.
+        OSError: The file could not be moved; it is still in place.
+    """
+    for attempt in range(_MAX_NAME_RACES):
+        if attempt:
+            plan = plan_move(
+                plan.source,
+                plan.folder,
+                root=root,
+                dedupe=dedupe,
+                rename_to=plan.name,
+            )
+            announce(plan)
+        if plan.op == "dedupe":
+            if not _still_a_duplicate(plan):
+                continue
+            plan.source.unlink()
+            return Moved(plan.destination, "dedupe", identity(plan.destination))
+        try:
+            move_no_clobber(plan.source, plan.destination)
+        except FileExistsError:
+            continue  # taken since we looked: plan again
+        return Moved(plan.destination, "move", identity(plan.destination))
+    raise FileExistsError(
+        errno.EEXIST, "every candidate name was taken while moving", str(plan.folder)
+    )
+
+
+def _still_a_duplicate(plan: PlannedMove) -> bool:
+    """Whether the copy a duplicate was planned against is still there, of the same size.
+
+    The bytes were compared when the move was planned; this is the cheap check
+    that nothing replaced the kept copy since.
+    """
+    try:
+        return plan.destination.stat().st_size == plan.source.stat().st_size
+    except OSError:
+        return False
+
+
+def _ignore_plan(_: PlannedMove) -> None:
+    return None
+
+
 def move_into(
     path: Path,
     category_dir: Path,
@@ -444,6 +559,8 @@ def move_into(
     root: Path,
     dedupe: bool = False,
     rename_to: str | None = None,
+    plan: PlannedMove | None = None,
+    announce: Callable[[PlannedMove], None] = _ignore_plan,
 ) -> Moved:
     """Move ``path`` into ``category_dir``, never overwriting.
 
@@ -454,25 +571,13 @@ def move_into(
     byte-identical file already present under the same name, the redundant
     ``path`` is removed instead of being kept as a `` (1)`` copy.
 
+    ``plan`` is a :func:`plan_move` made earlier for the same arguments, carried
+    out here; ``announce`` hears of any plan that replaces it (see
+    :func:`execute_move`).
+
     Raises:
         ValueError: The destination or the new name would escape ``root``.
         OSError: The file could not be moved; it is still in place.
     """
-    target_name = safe_component(rename_to, field="rename_to") if rename_to else path.name
-    # Check before creating anything: a refused move must leave no trace.
-    resolve_inside(root, category_dir)
-    _make_folder(category_dir, root)
-    same_name = duplicate_in(path, category_dir, target_name) if dedupe else None
-    if same_name is not None:
-        path.unlink()
-        return Moved(same_name, "dedupe", identity(same_name))
-    for _ in range(_MAX_NAME_RACES):
-        destination = unique_destination(category_dir, target_name)
-        try:
-            move_no_clobber(path, destination)
-        except FileExistsError:
-            continue  # taken since we looked: pick the next free name
-        return Moved(destination, "move", identity(destination))
-    raise FileExistsError(
-        errno.EEXIST, "every candidate name was taken while moving", str(category_dir)
-    )
+    planned = plan or plan_move(path, category_dir, root=root, dedupe=dedupe, rename_to=rename_to)
+    return execute_move(planned, root=root, dedupe=dedupe, announce=announce)
