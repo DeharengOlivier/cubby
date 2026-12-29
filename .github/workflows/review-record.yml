@@ -28,6 +28,15 @@
 # The control catches a missing or stale record, not a maintainer who means
 # to bypass it.
 #
+# Repository setting this workflow depends on: since 2026-12-08 GitHub blocks
+# `pull_request_target` in public repositories unless an Actions policy allows
+# it. Without one, every pull_request_target run ends in `startup_failure` with
+# no job and no status, and merging stays blocked (the issue_comment trigger
+# keeps working). The policy "Allow pull_request_target for the review record"
+# is scoped to this file and to the events pull_request_target and
+# issue_comment (`gh api repos/<owner>/<repo>/actions/policies`). It lives in
+# the repository settings, not in git (docs/READINESS.md section 2).
+#
 # If the run fails before deciding (the API or the checkout fails), it posts
 # `error` on the head when it knows the head, so an earlier success does not
 # stand. A comment event whose head lookup fails knows no head: that run
