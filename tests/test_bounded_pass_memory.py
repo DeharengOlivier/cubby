@@ -357,10 +357,8 @@ def test_the_memory_of_an_agent_pass_grows_slowly_with_the_folder(tmp_path):
         moved = watcher.run(max_cycles=1)
         peak = tracemalloc.get_traced_memory()[1] - baseline
         after = tracemalloc.take_snapshot()
-        for stat in after.compare_to(before, "traceback")[:5]:
+        for stat in after.compare_to(before, "lineno")[:12]:
             print("DIAG", stat)
-            for line in stat.traceback.format()[-12:]:
-                print("DIAG   ", line)
     finally:
         tracemalloc.stop()
 
