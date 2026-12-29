@@ -859,7 +859,9 @@ def test_a_source_that_cannot_be_deleted_and_a_copy_that_cannot_be_removed_are_b
 
 def test_a_folder_copied_across_disks_keeps_its_links_as_links(tmp_path, other_disk):
     source = _album(tmp_path / "in" / "album")
-    (source / "link").symlink_to("one.txt")
+    (source / "link").symlink_to(
+        "sub"
+    )  # a link to a folder: copying it as a folder would follow it
     destination = tmp_path / "Music" / "album"
     destination.parent.mkdir()
 
