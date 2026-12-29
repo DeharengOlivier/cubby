@@ -175,4 +175,4 @@ pytest_add_cli_args = [
 ]
 # Tests of the shell scripts run them from the checkout next to the tests, and
 # the JSON contract tests read the published schemas, the benchmark tests run the scripts, the review-record tests read the workflow.
-also_copy = ["uninstall.sh", "scripts", "docs/schemas", "benchmarks", ".github/workflows"]
+also_copy = ["uninstall.sh", "scripts", "docs", "docs/schemas", "benchmarks", ".github/workflows"]
