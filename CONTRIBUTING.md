@@ -38,6 +38,16 @@ populate it, rather than reaching into the filesystem from the domain.
 - **Pull request size**: aim for about 400 changed non-test lines at most, one
   concern per pull request. A larger change is split into steps that each pass
   the checks, or the description says why it cannot be.
+
+  The rule counts non-test lines (source, docs, configuration): a change that adds
+  as many lines of tests as of code is not larger for it. Measured on three
+  features (`docs/READINESS.md`, "Change cost of a feature measured"): #53 and #61
+  were within the rule (about 110 and 309 non-test lines), and #64 and #68, which
+  look large (+792 and +456 lines), added about 213 and 116 non-test lines and
+  mostly tests, so they were not split. #56 (write-ahead journal, about 898
+  non-test lines) was over the rule and its description did not say why it was
+  not split: it stays a recorded exception, not a precedent. When a pull request
+  is over the rule, say in its description why it cannot be split.
 - **Style**: `ruff format` and `ruff check`; type hints everywhere.
 - **Tests**: every behaviour change ships with a test. Keep domain tests free of
   real files.

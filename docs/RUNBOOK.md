@@ -330,3 +330,49 @@ relevant `cubby log --run ID` lines. Together they contain folder paths and file
 remove the ones you do not want to share. For a security problem, open a
 [private advisory](https://github.com/DeharengOlivier/cubby/security/advisories/new) instead
 of a public issue.
+
+## 8. Review the error groups on a schedule
+
+Failures are grouped by kind of error, with the versions that hit them, in the run ledger
+(`runs.jsonl`) and in `cubby status`. Nothing sends them off the machine, so nobody sees them
+unless someone looks. This is the look.
+
+**Cadence.** Once a week while the agent is installed, and once after every upgrade, after
+the agent has run for a day on the new version. The owner is the maintainer (see the top of
+this file). Put it in a calendar: nothing in cubby reminds anyone.
+
+**What to read, in this order.**
+
+```sh
+cubby status             # "last 24 h": runs, moves, failures; each error group with its count,
+                         # last seen, up to a few file names and the cubby versions that hit it
+cubby doctor             # platform, service backend, config in use, extraction support,
+                         # notifications; a converter that is missing shows here
+cubby log --warnings     # the warning and error lines behind the groups (add --run ID for one run)
+```
+
+`cubby status` reads the last 24 hours, so a weekly look at it alone misses six days. Also read
+`cubby log --warnings` back to the previous review, and `cubby history` for moves you did not
+expect.
+
+**How to classify each group.**
+
+- A known cause that needs nothing (a file still being written, a name that is taken):
+  record it as known, with the kind of error.
+- A new kind, or a known kind whose count grew, or one that appears only on the newest
+  version: open an issue with the output of section 7, and record the issue number.
+- A kind that comes with `content unreadable for N`: a converter is broken or missing
+  (`cubby doctor` shows which). Fix the converter or accept the loss of content-based sorting,
+  and say which.
+- A failure that left a file without its journal line, or `cubby status` reporting a pending
+  intent that does not settle on the next pass: treat it as an incident and start at section 3.
+
+**What to record.** One line per review in the table below, in a pull request or a commit:
+date, cubby version, what was read, the groups seen (kind and count) or "none", and the action
+taken (known, issue number, incident). An empty review is recorded too: it is the evidence
+that the look happened. A review that finds the log unreadable or `cubby status` unable to
+run is itself a finding, and goes to section 7.
+
+| Date | Version | Read | Groups seen | Action |
+|---|---|---|---|---|
+| (no review recorded yet) | | | | |
