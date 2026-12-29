@@ -135,7 +135,8 @@ class _Slot:
 
 
 def _intent(run_id: str, seq: int, plan: PlannedMove | None) -> Intent:
-    assert plan is not None  # noqa: S101 - callers pass planned slots only
+    if plan is None:
+        raise ValueError("an intent needs a planned move")
     return Intent(run_id, seq, plan.op, plan.source, plan.destination, plan.source_ident)
 
 
@@ -272,7 +273,8 @@ class Sorter:
             ValueError: The destination was refused (outside the watched folder).
         """
         settings = self._config.settings
-        assert slot.plan is not None  # noqa: S101 - callers hand over planned slots only
+        if slot.plan is None:
+            raise ValueError("only a planned slot can be moved")
         outcome, path = slot.outcome, slot.path
 
         def announce(plan: PlannedMove) -> None:
