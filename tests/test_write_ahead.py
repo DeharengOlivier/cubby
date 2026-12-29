@@ -1041,3 +1041,41 @@ def test_a_dedupe_whose_destination_is_not_the_kept_copy_is_not_recorded(tmp_pat
 
     assert recover(journal, full=True).withdrawn == 1
     assert journal.runs() == []
+
+
+def test_a_stranger_at_the_destination_with_the_source_gone_is_not_taken_as_moved(tmp_path):
+    # Another inode, another size and time: nothing links it to the file planned.
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "mine")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    source.unlink()  # the user removed it by hand
+    aged_file(tmp_path / "Documents", "a.txt", "a stranger of another size", age=500)
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert journal.runs() == []
+
+
+def test_a_dedupe_that_cannot_be_checked_is_withdrawn_not_recorded(tmp_path):
+    journal = _journal(tmp_path)
+    kept = aged_file(tmp_path / "Documents", "a.txt", "same")
+    source = aged_file(tmp_path, "a.txt", "same")
+    journal.intend([Intent("r1", 0, "dedupe", source, kept, None)])  # no identity
+    source.unlink()
+
+    result = recover(journal, full=True)
+
+    assert (result.withdrawn, result.failed) == (1, 0)
+    assert journal.runs() == []
+
+
+def test_a_dedupe_whose_kept_copy_is_gone_is_withdrawn(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "same")
+    kept = tmp_path / "Documents" / "a.txt"
+    journal.intend([Intent("r1", 0, "dedupe", source, kept, identity(source))])
+    source.unlink()
+
+    result = recover(journal, full=True)
+
+    assert (result.withdrawn, result.failed) == (1, 0)
