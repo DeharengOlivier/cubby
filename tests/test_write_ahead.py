@@ -456,6 +456,29 @@ def test_an_intent_written_after_the_mark_is_found_from_the_mark(tmp_path):
     assert [i.source.name for i in found] == ["b.txt"]
 
 
+def test_a_journal_without_intents_is_not_parsed_to_look_for_them(tmp_path, monkeypatch):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt")
+    journal.record(Entry("r1", 0, "move", source, tmp_path / "Documents" / "a.txt"))
+
+    def refuse(_line):
+        raise AssertionError("a line without an intent was parsed")
+
+    monkeypatch.setattr(state, "parse_json", refuse)
+
+    assert journal.unfinished() == []
+
+
+def test_completions_after_an_intent_are_still_read(tmp_path):
+    journal = _journal(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        aged_file(tmp_path, name)
+    journal.intend([_intent(tmp_path, "a.txt", seq=0), _intent(tmp_path, "b.txt", seq=1)])
+    journal.record(Entry("r1", 0, "move", tmp_path / "a.txt", tmp_path / "Documents" / "a.txt"))
+
+    assert [i.source.name for i in journal.unfinished()] == ["b.txt"]
+
+
 def test_new_lines_never_glue_onto_a_torn_last_line(tmp_path):
     path = tmp_path / "j.jsonl"
     path.write_text('{"v": 2, "run": "r", "se', encoding="utf-8")  # a crash mid-append

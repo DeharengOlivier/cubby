@@ -306,6 +306,10 @@ class Journal:
         """
         waiting: dict[tuple[str, int], Intent] = {}
         for line in state.iter_lines(self.path, start):
+            # A line can only change the answer if it is an intent or something is
+            # waiting for a resolution: a journal without intents is not parsed at all.
+            if not waiting and '"intent"' not in line:
+                continue
             for run, seq, op, source, destination, ident, kind in _records(line):
                 if op == "intent":
                     intent = Intent(run, seq, kind, Path(source), Path(destination), ident)
