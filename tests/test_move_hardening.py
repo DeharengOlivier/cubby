@@ -10,6 +10,7 @@ observed, and the two crash points around the end of a folder move are recovered
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import stat
@@ -577,6 +578,18 @@ def test_the_kind_of_a_planned_move_is_read_back_from_the_journal(tmp_path):
     assert [i.is_dir for i in journal.unfinished()] == [False, True, None]
     lines = journal.path.read_text().splitlines()
     assert '"dir"' not in lines[2]  # an unknown kind is not written at all
+
+
+@pytest.mark.parametrize("forged", [1, 0, "true", None, [1], {}, 1.0])
+def test_a_kind_that_is_not_a_boolean_is_read_as_unknown(tmp_path, forged):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    journal.intend([_planned(source, tmp_path / "Documents" / "a.txt")])
+    record = json.loads(journal.path.read_text().splitlines()[-1])
+    record["dir"] = forged
+    journal.path.write_text(json.dumps(record) + "\n")
+
+    assert [i.is_dir for i in journal.unfinished()] == [None]
 
 
 def test_a_planned_move_knows_whether_it_moves_a_folder(tmp_path):
