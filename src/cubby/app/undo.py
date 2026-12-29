@@ -10,6 +10,7 @@ from pathlib import Path
 from ..adapters.filesystem import move_no_clobber, same_file, unique_destination
 from ..adapters.journal import Entry, Journal, Run
 from ..adapters.ui import os_error_text
+from .recovery import recover
 
 Logger = Callable[[str], None]
 
@@ -104,10 +105,15 @@ def undo_run(journal: Journal, run_id: str | None = None, *, log: Logger = _noop
     settled; one that fails or cannot be checked (a permission, a full disk)
     stays pending, so running undo again retries it.
 
+    A run that was cut short by a crash is recovered first: a move announced
+    to the journal and made, but never recorded, is found by looking at the
+    files (see :mod:`cubby.app.recovery`) and is then undone like the others.
+
     Raises:
         OSError: The journal could not be read.
         KeyError: ``run_id`` names no run in the journal.
     """
+    recover(journal, full=True, log=log)
     run: Run | None
     if run_id is None:
         run = journal.last_pending_run()

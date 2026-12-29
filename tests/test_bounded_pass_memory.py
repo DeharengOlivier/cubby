@@ -57,17 +57,17 @@ def test_the_agent_pass_keeps_no_outcome_once_it_is_counted(tmp_path, monkeypatc
         aged_file(tmp_path, f"f{index:02d}.txt")
     alive: list[weakref.ReferenceType[SortOutcome]] = []
     most_alive = 0
-    real = Sorter._outcome
+    real = Sorter._finish_or_failure
 
-    def spied(self, path, **kwargs):  # type: ignore[no-untyped-def]
+    def spied(self, slot, **kwargs):  # type: ignore[no-untyped-def]
         nonlocal most_alive
-        outcome = real(self, path, **kwargs)
+        outcome = real(self, slot, **kwargs)
         alive.append(weakref.ref(outcome))
         # Outcomes hold no reference cycle: one nobody keeps is freed at once.
         most_alive = max(most_alive, sum(1 for ref in alive if ref() is not None))
         return outcome
 
-    monkeypatch.setattr(Sorter, "_outcome", spied)
+    monkeypatch.setattr(Sorter, "_finish_or_failure", spied)
     sorter = Sorter(
         config_for(tmp_path),
         journal=Journal(tmp_path.parent / "j.jsonl"),

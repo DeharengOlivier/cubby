@@ -7,13 +7,14 @@ import errno
 import os
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
 from ..adapters.extraction import ConverterFailure
 from ..adapters.filesystem import (
     ExtractionFailureHandler,
+    PlannedMove,
     build_ref,
     duplicate_in,
     file_in_the_way,
@@ -22,14 +23,16 @@ from ..adapters.filesystem import (
     iter_candidates,
     move_into,
     not_yet_reason,
+    plan_move,
 )
-from ..adapters.journal import Entry, Journal, new_run_id
+from ..adapters.journal import Entry, Intent, Journal, new_run_id
 from ..adapters.ledger import Ledger, RunRecord, now_iso
 from ..adapters.logging import run_context
 from ..domain.category import Category, Config
 from ..domain.engine import Engine
 from ..domain.file_ref import FileRef
 from ..domain.invoices import Placement, is_month_folder, plan_placement
+from .recovery import recover
 from .report import PassTally, SortOutcome
 
 Logger = Callable[[str], None]
@@ -112,6 +115,37 @@ def _shown(destination: Path, root: Path) -> str:
         return str(destination)
 
 
+#: How many moves are announced to the journal, and flushed, together; and the
+#: longest the first of them may wait for the others to be classified.
+GROUP_SIZE = 64
+GROUP_SECONDS = 1.0
+
+
+@dataclass
+class _Slot:
+    """One file of a pass: classified and, when applying, planned but not yet moved."""
+
+    seq: int
+    path: Path
+    outcome: SortOutcome
+    plan: PlannedMove | None = None  # None: nothing to move (failed, or not applying)
+    announced: bool = True  # False when the journal could not take its intent
+    label: str = ""  # "[category] (stage)", for the log line of the move
+
+
+def _intent(run_id: str, seq: int, plan: PlannedMove | None) -> Intent:
+    assert plan is not None  # noqa: S101 - callers pass planned slots only
+    return Intent(run_id, seq, plan.op, plan.source, plan.destination, plan.source_ident)
+
+
+@dataclass
+class _Health:
+    """The pass's journal: its run, and whether it is known to hold no unresolved intent."""
+
+    run_id: str
+    clean: bool = True
+
+
 class Sorter:
     """Wires the engine to the filesystem. Holds no mutable state itself."""
 
@@ -169,24 +203,26 @@ class Sorter:
             vendors=settings.vendors,
         )
 
-    def _outcome(
+    def _slot(
         self,
         path: Path,
         *,
         apply: bool,
-        run_id: str,
         seq: int,
         claimed: dict[Path, Path],
+        reserved: dict[Path, Path],
         on_extraction_failure: ExtractionFailureHandler,
-    ) -> SortOutcome:
-        """Classify one entry and, when applying, move it and journal the move.
+    ) -> _Slot:
+        """Classify one entry and, when applying, plan its move without making it.
 
         ``claimed`` maps each destination a plan has given out in this pass to
         the file given it: a later file with the same bytes and destination is
         what a run would delete as its duplicate, although nothing is filed yet.
+        ``reserved`` does the same for the moves planned and not yet made, so
+        no two of them get one name.
 
         Raises:
-            OSError: The entry could not be read or moved.
+            OSError: The entry could not be read or planned.
             ValueError: The destination was refused (outside the watched folder).
         """
         settings = self._config.settings
@@ -205,20 +241,53 @@ class Sorter:
         )
         folder = settings.source / decision.category / placement.subdir
         if not apply:
-            return self._planned(path, outcome, folder, placement.new_name or path.name, claimed)
-
-        moved = move_into(
+            planned = self._planned(path, outcome, folder, placement.new_name or path.name, claimed)
+            return _Slot(seq, path, planned)
+        plan = plan_move(
             path,
             folder,
             root=settings.source,
             dedupe=settings.dedupe,
             rename_to=placement.new_name,
+            reserved=reserved,
+        )
+        return _Slot(
+            seq, path, outcome, plan, label=f"[{decision.category}] ({decision.stage.value})"
+        )
+
+    def _finish(self, slot: _Slot, *, health: _Health) -> SortOutcome:
+        """Move the planned file, journal the move, and say what became of it.
+
+        Raises:
+            OSError: The entry could not be moved.
+            ValueError: The destination was refused (outside the watched folder).
+        """
+        settings = self._config.settings
+        assert slot.plan is not None  # noqa: S101 - callers hand over planned slots only
+        outcome, path = slot.outcome, slot.path
+
+        def announce(plan: PlannedMove) -> None:
+            # The plan was replaced (a name taken, a duplicate gone): the new
+            # one is on disk before anything moves, as the first was.
+            if self._journal is not None:
+                self._journal.intend([_intent(health.run_id, slot.seq, plan)])
+
+        moved = move_into(
+            path,
+            slot.plan.folder,
+            root=settings.source,
+            dedupe=settings.dedupe,
+            rename_to=slot.plan.name,
+            plan=slot.plan,
+            announce=announce,
         )
         # Journal first: once the file has moved, nothing (not even a log line
         # to a closed pipe) may come between the move and its way back.
         journaled = self._journal_move(
-            Entry(run_id, seq, moved.op, path, moved.destination, moved.ident)
+            Entry(health.run_id, slot.seq, moved.op, path, moved.destination, moved.ident)
         )
+        if not (journaled and slot.announced):
+            health.clean = False
         if journaled and moved.ident is None:
             self._warn(
                 f"could not read {moved.destination} after the move; 'cubby undo' will "
@@ -231,7 +300,7 @@ class Sorter:
         with contextlib.suppress(OSError):
             where = _shown(moved.destination, self.source)
             done = f"deleted, duplicate of {where}" if moved.op == "dedupe" else f"-> {where}"
-            self._log(f"[{decision.category}] ({decision.stage.value}) {path.name} {done}")
+            self._log(f"{slot.label} {path.name} {done}")
         return result
 
     def _planned(
@@ -342,22 +411,52 @@ class Sorter:
             tally.extraction_failures += 1  # counted, like the outcomes, not kept
             self._report_extraction_failure(path, failures)
 
+        health = _Health(run_id)
         with run_context(run_id):
+            if apply:
+                self._recover(health)
             self._sort_each(
                 count_and_hand_on,
                 apply=apply,
                 respect_age=respect_age,
                 stop=stop,
-                run_id=run_id,
                 on_waiting=count_waiting,
                 on_extraction_failure=on_extraction_failure,
+                health=health,
             )
             if apply:
                 duration_ms = round((time.monotonic() - clock_started) * 1000)
                 self._record_run(run_id, started, tally, duration_ms=duration_ms, waiting=waiting)
                 if self._journal is not None:
                     self._compact_journal(self._journal)
+                    self._mark_clean(self._journal, health)
         return tally
+
+    def _recover(self, health: _Health) -> None:
+        """Settle what a crashed pass left unfinished, before this one moves anything.
+
+        Reads the journal from the last clean mark on, not whole: an agent
+        passes every minute, and most passes have nothing to recover.
+        """
+        if self._journal is None:
+            return
+        try:
+            result = recover(self._journal, full=False, log=self._warn)
+        except OSError as exc:
+            self._warn(f"could not check the undo journal at {self._journal.path} ({exc})")
+            health.clean = False
+            return
+        if result.failed:
+            health.clean = False
+
+    def _mark_clean(self, journal: Journal, health: _Health) -> None:
+        """Remember that the journal holds no unresolved intent, when this pass knows so."""
+        if not health.clean:
+            return
+        try:
+            journal.mark_clean()
+        except OSError:
+            return  # only costs the next pass a longer read
 
     def _sort_each(
         self,
@@ -366,12 +465,20 @@ class Sorter:
         apply: bool,
         respect_age: bool,
         stop: Callable[[], bool],
-        run_id: str,
         on_waiting: Callable[[Path, str], None],
         on_extraction_failure: ExtractionFailureHandler,
+        health: _Health,
     ) -> None:
+        """Classify and plan the candidates, a group at a time, then move each group.
+
+        Every move of a group is announced to the journal, and flushed with one
+        ``fsync``, before the first of them is made (see :meth:`_flush`).
+        """
         settings = self._config.settings
         claimed: dict[Path, Path] = {}
+        reserved: dict[Path, Path] = {}
+        group: list[_Slot] = []
+        group_started = 0.0
         seq = 0  # the journal numbers every outcome of the pass, failed ones included
         for path in iter_candidates(settings, self._config.managed_dirs):
             if stop():
@@ -379,47 +486,100 @@ class Sorter:
             if reason := not_yet_reason(path, settings, ignore_age=not respect_age):
                 on_waiting(path, reason)
                 continue
-            emit(
-                self._outcome_or_failure(
+            if not group:
+                group_started = time.monotonic()
+            group.append(
+                self._slot_or_failure(
                     path,
                     apply=apply,
-                    run_id=run_id,
                     seq=seq,
                     claimed=claimed,
+                    reserved=reserved,
                     on_extraction_failure=on_extraction_failure,
                 )
             )
             seq += 1
+            full = len(group) >= (GROUP_SIZE if apply else 1)
+            if full or time.monotonic() - group_started >= GROUP_SECONDS:
+                self._flush(group, emit, health=health)
+                group, reserved = [], {}
+        self._flush(group, emit, health=health)
 
-    def _outcome_or_failure(
+    def _flush(
+        self,
+        group: list[_Slot],
+        emit: Callable[[SortOutcome], None],
+        *,
+        health: _Health,
+    ) -> None:
+        """Announce the group's moves in the journal, then make them, in order."""
+        planned = [slot for slot in group if slot.plan is not None]
+        if planned and self._journal is not None:
+            try:
+                self._journal.intend(
+                    [_intent(health.run_id, slot.seq, slot.plan) for slot in planned]
+                )
+            except OSError:
+                # The moves are not announced, and are made all the same (a
+                # journal that cannot be written must not stop the sort): each
+                # file is warned about after its move, as when its line fails.
+                health.clean = False
+                for slot in planned:
+                    slot.announced = False
+        for slot in group:
+            emit(self._finish_or_failure(slot, health=health))
+
+    def _finish_or_failure(self, slot: _Slot, *, health: _Health) -> SortOutcome:
+        """:meth:`_finish`, or the failed outcome saying why the file did not move."""
+        if slot.plan is None:
+            return slot.outcome
+        try:
+            return self._finish(slot, health=health)
+        except Exception as exc:  # noqa: BLE001 - reported, and the others still sort
+            self._withdraw(slot, health)
+            return self._failed(slot.path, exc)
+
+    def _withdraw(self, slot: _Slot, health: _Health) -> None:
+        """The file did not move: say so in the journal, so recovery has no question left."""
+        if self._journal is None or not slot.announced:
+            return
+        try:
+            self._journal.void(health.run_id, slot.seq)
+        except OSError:
+            health.clean = False  # recovery will find the intent and see the file in place
+
+    def _slot_or_failure(
         self,
         path: Path,
         *,
         apply: bool,
-        run_id: str,
         seq: int,
         claimed: dict[Path, Path],
+        reserved: dict[Path, Path],
         on_extraction_failure: ExtractionFailureHandler,
-    ) -> SortOutcome:
-        """:meth:`_outcome`, or the failed outcome saying why there is none."""
+    ) -> _Slot:
+        """:meth:`_slot`, or a slot holding the failed outcome saying why there is none."""
         try:
-            return self._outcome(
+            return self._slot(
                 path,
                 apply=apply,
-                run_id=run_id,
                 seq=seq,
                 claimed=claimed,
+                reserved=reserved,
                 on_extraction_failure=on_extraction_failure,
             )
-        except Exception as exc:  # noqa: BLE001 - reported below, and the others still sort
-            # Whatever stops one file (permissions, a file that vanished, a
-            # refused destination, a parser bug) must not stop the rest: the
-            # agent would otherwise fail on the same file every minute and
-            # never reach the files after it. The failure is not hidden: it
-            # goes to stderr or the log, the ledger, and the exit code.
-            error = describe_error(exc, self.source)
-            self._warn(f"could not sort {path.name}: {error}")
-            return SortOutcome.failed(path, error)
+        except Exception as exc:  # noqa: BLE001 - reported, and the others still sort
+            return _Slot(seq, path, self._failed(path, exc))
+
+    def _failed(self, path: Path, exc: Exception) -> SortOutcome:
+        # Whatever stops one file (permissions, a file that vanished, a
+        # refused destination, a parser bug) must not stop the rest: the
+        # agent would otherwise fail on the same file every minute and
+        # never reach the files after it. The failure is not hidden: it
+        # goes to stderr or the log, the ledger, and the exit code.
+        error = describe_error(exc, self.source)
+        self._warn(f"could not sort {path.name}: {error}")
+        return SortOutcome.failed(path, error)
 
     def _report_extraction_failure(
         self, path: Path, failures: tuple[ConverterFailure, ...]
