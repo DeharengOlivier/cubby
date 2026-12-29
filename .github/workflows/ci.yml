@@ -36,6 +36,8 @@ jobs:
         run: uv run --locked lint-imports
       - name: Shell scripts
         run: shellcheck install.sh uninstall.sh scripts/rebuild.sh
+      - name: Readiness register
+        run: python3 scripts/readiness_check.py
       - name: Reproducible build
         run: scripts/rebuild.sh
 

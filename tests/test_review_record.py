@@ -419,3 +419,44 @@ def test_the_step_posts_an_error_on_the_event_head_when_the_head_cannot_be_read(
 def test_the_step_fails_without_a_status_when_no_head_is_known(tmp_path):
     # A comment event carries no head SHA: nothing to post on, the run fails.
     _run_step(tmp_path, "[]", expect_exit=1, head=None, FAKE_PULL_FAILS="1")
+
+
+# -- reviewer identity ----------------------------------------------------------
+
+
+def test_a_reviewer_line_is_read(rr):
+    body = _record(HEAD, "Reviewer: agent run 8c1f2a\n")
+    assert rr.reviewer_identities(body) == ["agent run 8c1f2a"]
+
+
+def test_a_record_without_a_reviewer_line_stays_valid(rr):
+    state, text = rr.decide([_comment(_record(HEAD))], HEAD)
+    assert state == "success"
+    assert " by " not in text
+
+
+def test_the_success_description_names_the_reviewer(rr):
+    state, text = rr.decide([_comment(_record(HEAD, "Reviewer: agent run 8c1f2a\n"))], HEAD)
+    assert state == "success"
+    assert "by agent run 8c1f2a" in text
+    assert len(text) <= rr.MAX_DESCRIPTION
+
+
+def test_a_long_reviewer_identity_is_cut_to_fit_the_description(rr):
+    state, text = rr.decide([_comment(_record(HEAD, "Reviewer: " + "r" * 500 + "\n"))], HEAD)
+    assert state == "success"
+    assert len(text) <= rr.MAX_DESCRIPTION
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!--\nReviewer: hidden\n-->\n",
+        "```\nReviewer: in a code block\n```\n",
+        "Reviewer:\n",
+        "Reviewer:    \n",
+        "reviewer: lowercase\n",
+    ],
+)
+def test_a_reviewer_line_that_is_not_plain_text_with_a_value_is_ignored(rr, body):
+    assert rr.reviewer_identities(_record(HEAD, body)) == []

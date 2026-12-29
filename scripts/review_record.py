@@ -15,6 +15,13 @@ A review record is a pull request comment that:
   an optional ``\r`` before it), not on U+2028, U+2029, U+0085 or other
   characters Python's ``splitlines`` would break on.
 
+A record may also carry a line ``Reviewer: <identity>`` (plain text, as above):
+who or what read the commit, distinct from the account that posts the comment,
+for example ``Reviewer: agent run 8c1f2a``. It is optional, so older records stay
+valid, and it is shown in the status description. With one maintainer the
+comment comes from the author's own account, so this line is what tells an
+independent agent review from a self-review.
+
 The status is ``success`` only when a record names the pull request's current
 head. A push after the review therefore turns it back to ``failure`` until a
 new record names the new head.
@@ -39,6 +46,7 @@ HEADING = "## Independent review record"
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _SHA = re.compile(r"[0-9a-fA-F]{40}")
 _REVIEWED_HEAD = re.compile(r"Reviewed head: (?:`([0-9a-fA-F]{40})`|([0-9a-fA-F]{40}))")
+_REVIEWER = re.compile(r"Reviewer: (\S.*)")
 # An HTML comment, or an unclosed one, which hides the rest of the comment.
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
@@ -78,6 +86,17 @@ def reviewed_heads(body: str) -> set[str]:
     return heads
 
 
+def reviewer_identities(body: str) -> list[str]:
+    """The identities named by the body's ``Reviewer:`` lines, in order."""
+    found = []
+    for line in _text_lines(body):
+        text = line.strip(" \t")
+        match = _REVIEWER.fullmatch(text) if len(line) - len(line.lstrip(" ")) <= 3 else None
+        if match:
+            found.append(match.group(1))
+    return found
+
+
 def _is_record(comment: Mapping[str, Any]) -> bool:
     body = comment.get("body")
     return (
@@ -96,6 +115,11 @@ def decide(comments: Iterable[Mapping[str, Any]], head_sha: str) -> tuple[str, s
     for record in records:
         if head in reviewed_heads(record["body"]):
             description = f"record for {head[:7]} (comment {record.get('id')})"
+            reviewers = reviewer_identities(record["body"])
+            if reviewers:
+                description = (
+                    f"record for {head[:7]} by {reviewers[0]} (comment {record.get('id')})"
+                )
             return "success", description[:MAX_DESCRIPTION]
     if not records:
         return "failure", "post the independent review record, with 'Reviewed head: <sha>'"
