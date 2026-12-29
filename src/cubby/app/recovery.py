@@ -144,7 +144,7 @@ def _joined(intent: Intent) -> bool:
     return _two_names(intent.source, intent.destination)
 
 
-def _held_by(source: Path, copy: Path) -> bool:
+def held_by(source: Path, copy: Path) -> bool:
     """Whether every entry of ``source`` is in ``copy``, a file for a file, byte for byte.
 
     ``source`` may be a file or a folder, whole or half removed. Links must point
@@ -163,7 +163,7 @@ def _held_by(source: Path, copy: Path) -> bool:
         return False
     with os.scandir(source) as entries:
         names = sorted(entry.name for entry in entries)
-    return all(_lexists(copy / name) and _held_by(source / name, copy / name) for name in names)
+    return all(_lexists(copy / name) and held_by(source / name, copy / name) for name in names)
 
 
 def _finish_copying_move(intent: Intent) -> bool:
@@ -185,7 +185,7 @@ def _finish_copying_move(intent: Intent) -> bool:
             return False
     elif not same_file(intent.source, intent.ident):
         return False
-    if not _held_by(intent.source, intent.destination):
+    if not held_by(intent.source, intent.destination):
         return False
     if stat.S_ISDIR(source_info.st_mode):
         shutil.rmtree(intent.source)
@@ -215,6 +215,26 @@ def _tidy_copying_move(intent: Intent, *, source_there: bool) -> bool:
     return finished
 
 
+def _copy_vouched_for(intent: Intent, *, source_there: bool) -> bool:
+    """Whether a finished copying move was cut just before its mark was removed.
+
+    The mark stands, the source is gone and the destination exists: the copy was
+    placed and the source deleted, only the cleanup is missing. A copy has its own
+    inode, so a folder (and a file whose time changed) cannot be matched by
+    identity; the mark is what says the destination is the copy this move made.
+
+    Raises:
+        OSError: A leftover could not be examined.
+    """
+    return (
+        intent.op == "move"
+        and intent.ident is not None
+        and not source_there
+        and _lexists(marker_path(intent.destination))
+        and _lexists(intent.destination)
+    )
+
+
 def _settle(journal: Journal, intent: Intent) -> bool:
     """Resolve one intent. Returns whether the file had moved (else it was withdrawn).
 
@@ -222,7 +242,8 @@ def _settle(journal: Journal, intent: Intent) -> bool:
         OSError: The filesystem or the journal could not be read or written.
     """
     source_there = _lexists(intent.source)
-    if _tidy_copying_move(intent, source_there=source_there):
+    vouched = _copy_vouched_for(intent, source_there=source_there)
+    if _tidy_copying_move(intent, source_there=source_there) or vouched:
         _complete(journal, intent)
         return True
     if intent.op == "dedupe":

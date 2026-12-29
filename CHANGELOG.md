@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- A file created at the destination by another program in the instant between the free-name
+  check and the end of a move across disks could be overwritten. The copy is now hard-linked
+  into place (it fails if the name is taken) and its partial name removed; where links are
+  unsupported it is a checked rename as before. A folder is still renamed into place: that
+  refuses a non-empty destination and can replace only an empty folder created in the same
+  instant (documented in the threat model).
+- A folder rename that failed for a reason other than another disk (a permission, for
+  example) was hidden behind a full copy attempt. Only a cross-disk error (EXDEV) now falls
+  back to copying; any other error is reported.
+- `cubby undo` across disks cut by a crash left a hidden partial or `.placed` entry in the
+  watched folder and filed a duplicate as `name (1)` on the next undo. The next undo now
+  removes the partial and, when the file at the original name holds the whole filed copy byte
+  for byte, finishes the undo instead of duplicating it.
+- A crash of a folder move after the source was removed and before the hidden mark was removed
+  made the next pass withdraw the move, so `cubby undo` could not put the folder back. The mark
+  now vouches for the finished move, which is journaled.
+
+### Added
+- Tests for the order of the flushes against the source delete, and for a crash before and
+  after the source folder removal (`tests/test_move_hardening.py`).
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

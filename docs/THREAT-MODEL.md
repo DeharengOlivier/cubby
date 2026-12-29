@@ -161,7 +161,16 @@ intents; the fsync before the first move is pinned by a separate test.
    guaranteed, and no power loss was tried on real hardware; (c) a source edited between its
    plan and the crash is not finished, so both copies are kept for the user; (d) if removing
    a source folder fails after the copy, a partial source stays beside a complete
-   destination (as before). Held by `tests/test_cross_device_crash.py` (child process killed
+   destination (as before); (e) a folder is placed with a rename, which fails on a non-empty
+   destination but replaces an empty folder created in the same instant (a file is hard-linked
+   into place and never overwritten; where links are unsupported it is a checked rename, with
+   a small window); (f) an undo across disks is not journaled: a crash in it leaves, in the
+   watched folder, a partial or a placed copy with its `.placed` mark while the filed copy is
+   still whole. The next `cubby undo` of that entry removes the partial, and deletes the filed
+   copy only if the file at the original name holds all of it byte for byte (else it keeps
+   both and files a numbered name); a crash in the middle of removing a filed folder leaves it
+   changed, so that undo reports it as changed and leaves it for the user. Held by
+   `tests/test_move_hardening.py` and `tests/test_cross_device_crash.py` (child process killed
    mid-copy and before the source delete, file and folder, exit and SIGKILL, then the next
    run and `cubby undo`) and `tests/test_cross_device_move.py`.
 3. **Inode reuse across volumes.** Recovery matches on the inode, not the device (a mounted

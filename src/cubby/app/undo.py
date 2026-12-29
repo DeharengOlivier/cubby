@@ -7,10 +7,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..adapters.filesystem import move_no_clobber, same_file, unique_destination
+from ..adapters.filesystem import (
+    discard_partial,
+    marker_path,
+    move_no_clobber,
+    partial_path,
+    same_file,
+    unique_destination,
+)
 from ..adapters.journal import Entry, Journal, Run
 from ..adapters.ui import os_error_text
-from .recovery import recover
+from .recovery import held_by, recover
 
 Logger = Callable[[str], None]
 
@@ -37,6 +44,9 @@ def _restore(entry: Entry) -> str:
         OSError: The file could not be put back; nothing was changed.
     """
     entry.source.parent.mkdir(parents=True, exist_ok=True)
+    if entry.op != "dedupe" and _finish_interrupted_undo(entry):
+        _remove_emptied(entry.destination.parent, entry.source.parent)
+        return entry.source.name
     target = unique_destination(entry.source.parent, entry.source.name)
     if entry.op == "dedupe":
         # The run deleted this duplicate because the same bytes were already
@@ -47,6 +57,33 @@ def _restore(entry: Entry) -> str:
         move_no_clobber(entry.destination, target)
         _remove_emptied(entry.destination.parent, entry.source.parent)
     return target.name
+
+
+def _finish_interrupted_undo(entry: Entry) -> bool:
+    """Settle what an earlier undo of ``entry``, cut by a crash, left at the original name.
+
+    An undo across disks copies to a partial name beside the original, places the
+    copy, then deletes the filed one; it is not journaled, so nothing but this
+    look at the files can tell. A partial is always removed (the filed copy is
+    whole). A mark stays only while a file placed by that undo can be vouched for:
+    when the file at the original name holds, byte for byte, everything of the filed
+    copy, the filed copy is deleted and the undo is complete (True). Anything else
+    at the name is someone's file: it is left, the mark goes, and the undo goes on
+    as usual (filing under a numbered name).
+
+    Raises:
+        OSError: A leftover could not be examined or removed.
+    """
+    original = entry.source
+    discard_partial(partial_path(original))
+    marker = marker_path(original)
+    if not _still_there(marker):
+        return False
+    finished = _still_there(original) and held_by(entry.destination, original)
+    if finished:
+        discard_partial(entry.destination)
+    discard_partial(marker)
+    return finished
 
 
 def _remove_emptied(folder: Path, top: Path) -> None:
