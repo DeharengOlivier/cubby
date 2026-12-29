@@ -13,6 +13,8 @@ alerts, journal) are what they were when every outcome was kept.
 from __future__ import annotations
 
 import json
+import secrets
+import sys
 import tracemalloc
 import weakref
 from pathlib import Path
@@ -349,6 +351,12 @@ def test_the_memory_of_an_agent_pass_grows_slowly_with_the_folder(tmp_path):
         mode="watch",
     )
     watcher = Watcher(sorter, 1.0, sleep=lambda _: None)
+    # Python 3.11's pathlib interns every path part, and the interpreter's table
+    # of interned strings grows in one block (about 1.9 MB measured on CI) when
+    # it fills. Whether that resize lands inside the measured pass depends on how
+    # many strings earlier tests interned, not on the pass. Grow the table first:
+    # it never shrinks, so the pass's own names cannot trigger a resize.
+    _ = [sys.intern(f"warm-up-{index}-{secrets.token_hex(4)}") for index in range(4 * count)]
 
     tracemalloc.start()
     try:
