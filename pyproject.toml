@@ -153,7 +153,7 @@ source_modules = ["cubby.domain"]
 forbidden_modules = ["os", "shutil", "subprocess", "cubby.adapters", "cubby.app", "cubby.cli"]
 
 # Mutation testing is run on the modules whose silent breakage would lose or
-# misplace a user's files: the undo journal, path containment and naming.
+# misplace a user's files: the undo journal, its crash recovery, path containment and naming.
 # `make mutation`; results are recorded in docs/audits/. Only through `make
 # mutation`: mutmut counts a mutant the test guard caught writing to the real
 # home as killed, and the target is what fails on the guard's report.
@@ -164,6 +164,7 @@ only_mutate = [
     "src/cubby/domain/naming.py",
     "src/cubby/adapters/filesystem.py",
     "src/cubby/app/undo.py",
+    "src/cubby/app/recovery.py",
 ]
 # The end-to-end journey runs cubby in a child process, outside the mutants.
 pytest_add_cli_args = ["--deselect", "tests/test_agent_journey.py"]
