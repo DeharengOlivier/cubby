@@ -19,8 +19,8 @@ A record may also carry a line ``Reviewer: <identity>`` (plain text, as above):
 who or what read the commit, distinct from the account that posts the comment,
 for example ``Reviewer: agent run 8c1f2a``. It is optional, so older records stay
 valid, and it is shown in the status description. With one maintainer the
-comment comes from the author's own account, so this line is what tells an
-independent agent review from a self-review.
+comment comes from the author's own account. The line is a label typed by that
+account, not proof of independence: it names the reviewer, it cannot be checked.
 
 The status is ``success`` only when a record names the pull request's current
 head. A push after the review therefore turns it back to ``failure`` until a
