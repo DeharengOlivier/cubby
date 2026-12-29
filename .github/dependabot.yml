@@ -9,6 +9,11 @@ updates:
       dev-tools:
         dependency-type: development
     open-pull-requests-limit: 5
+    # Titles follow CONTRIBUTING.md (checked by the PR title workflow).
+    commit-message:
+      prefix: build
+      prefix-development: build
+      include: scope
 
   # CI actions are pinned by commit SHA; this keeps the pins current.
   - package-ecosystem: github-actions
@@ -18,4 +23,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-
+    commit-message:
+      prefix: ci
+      include: scope

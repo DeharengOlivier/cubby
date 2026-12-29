@@ -1,0 +1,35 @@
+# A pull request title starts with a conventional commit prefix (feat, fix,
+# docs, ...), as CONTRIBUTING.md asks. The rule is scripts/pr_title_check.py,
+# tested in tests/test_pr_title.py.
+#
+# The title is untrusted text: it reaches the script through an environment
+# variable only, never through the shell command line. The job has a read-only
+# token and checks out nothing but the one script. It uses `pull_request`, not
+# `pull_request_target`: nothing here needs a write token.
+#
+# Rename the pull request and the check runs again (the `edited` type). Add the
+# "PR title" check to the branch protection's required checks to make it block.
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/pr_title_check.py
+          sparse-checkout-cone-mode: false
+      - name: Conventional commit prefix
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 scripts/pr_title_check.py

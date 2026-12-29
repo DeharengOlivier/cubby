@@ -30,6 +30,12 @@ populate it, rather than reaching into the filesystem from the domain.
 
 - **Commits**: [Conventional Commits](https://www.conventionalcommits.org)
   (`feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `build:`, `ci:`).
+- **Pull request titles** use the same prefix, with an optional scope:
+  `fix(journal): close the window`. The `PR title` workflow checks it
+  (`scripts/pr_title_check.py`) and runs again when you rename the pull request.
+- **Pull request size**: aim for about 400 changed non-test lines at most, one
+  concern per pull request. A larger change is split into steps that each pass
+  the checks, or the description says why it cannot be.
 - **Style**: `ruff format` and `ruff check`; type hints everywhere.
 - **Tests**: every behaviour change ships with a test. Keep domain tests free of
   real files.
@@ -56,7 +62,9 @@ populate it, rather than reaching into the filesystem from the domain.
 
 1. On a branch, bump `version` in `pyproject.toml` and `__version__` in
    `src/cubby/__init__.py`, move the `Unreleased` changelog entries under the new
-   version, and merge through a pull request.
+   version, add its row to the release log of `docs/READINESS.md` (the lint job
+   runs `scripts/readiness_check.py` and fails without it), and merge through a
+   pull request.
 2. Tag the merge commit on `main` and push the tag:
    `git tag -a vX.Y.Z -m "cubby X.Y.Z" && git push origin vX.Y.Z`.
 3. The Release workflow checks the tag against the package version, runs the
@@ -85,6 +93,10 @@ text: a line inside a code block or an HTML comment does not count):
 
 Reviewed head: 0123456789abcdef0123456789abcdef01234567
 ```
+
+A record may add a line `Reviewer: <identity>` (for example
+`Reviewer: agent run 8c1f2a`), naming who or what read the commit when that is
+not the account posting the comment. It is optional and shown in the status.
 
 The record counts only for that commit. A push after the review, from a
 branch or a fork, turns the status back to failure: post a short re-review record (the same heading,
