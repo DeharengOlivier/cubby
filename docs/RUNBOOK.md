@@ -156,8 +156,9 @@ moves them, then writes the move lines. Nothing to do by hand:
 - The next agent pass does the same before it sorts anything, reading only the journal written
   since the last clean pass (`journal.jsonl.clean` beside the journal; a missing or stale one
   only costs a full read).
-- `cubby history` shows a crashed run once it has been settled, so run `cubby undo` (or wait
-  for the next pass) rather than judging from `history` alone.
+- `cubby history` does not list a run cut by a crash, before or after it is settled (the run
+  has no ledger record; measured in `docs/audits/2026-12-29-rollback-0.5.md`). Run `cubby undo`
+  (it finds the run) rather than judging from `history` alone.
 - Not covered: a move across disks cut in the middle of the copy. `shutil.move` copies
   straight to the destination name, so a file (not only a folder) is left half written under
   its real name in the category folder, with the original still in place. Recovery sees the
@@ -181,7 +182,11 @@ unfinished intent is left in the journal: 0.4 cannot recover intents, and its co
 run whose only lines are intents, so a file moved just before a crash would no longer be
 undoable. Then follow the steps below with `@v0.4.0`. 0.4 skips the `intent` and `void` lines
 and reads the completed moves as before (checked against the vendored 0.3.0 and 0.4.0 readers,
-`tests/test_write_ahead.py`). When rolling forward again, 0.5 settles whatever 0.4 left.
+`tests/test_write_ahead.py`). When rolling forward again, 0.5 settles whatever 0.4 left. Rehearsed on 2026-12-29 with an
+unresolved intent in the starting state, recovered once by `cubby undo` and once by `cubby run`,
+then 0.4 and back to 0.5 in a throwaway home (`docs/audits/2026-12-29-rollback-0.5.md`): 0.4
+lists, sorts and undoes (including the moves 0.5 recovered, with a second `cubby undo`), and 0.5
+reads and undoes what 0.4 wrote.
 
 ### From 0.4 to 0.3
 

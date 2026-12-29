@@ -1,7 +1,7 @@
 # Readiness register: cubby
 
 Standards version: 2026-09-25.1 (`CODING-RULES.md`, `SECURITY-CHECKLIST.md`).
-Last reviewed: 2026-09-28 by the maintainer (Olivier Dehareng), at release 0.4.0.
+Last reviewed: 2026-12-29 by the maintainer (Olivier Dehareng), at release 0.5.0.
 
 This file is the project's single record of its level, its baseline and the status of every
 applicable control (CODING-RULES section 14, SECURITY-CHECKLIST SEC-GOV-01). Update the rows a
@@ -49,7 +49,7 @@ like `FAIL` for a P0), `N/A` (with the reason the surface does not exist).
 | Alert delivered to a named human; heartbeat checked | NOT_VERIFIED | desktop notification on unsortable file, failed pass, missing folder (`adapters/notify.py`, tested with fakes); delivery on the maintainer's Mac not yet observed: run `cubby doctor --notify` | at install on each machine |
 | Reproducible build: frozen lockfiles, one toolchain | PASS | `uv.lock` honored with `--locked` everywhere; build backend pinned by hash (`build-constraints.txt`); `scripts/rebuild.sh` builds twice (other umask, time zone, locale, file dates) and fails on any difference, run by CI on every PR and by `release.yml` against the published artifacts; v0.2.0 rebuilt byte for byte from its tag (`docs/audits/2026-09-28-reproducible-build.md`) | each release |
 | Versioned releases: tag and changelog | PASS | `CHANGELOG.md`, tags, `release.yml` (tag on main, version match, SHA256SUMS) | each release |
-| Rollback rehearsed | PASS | 0.4 to 0.3 and back (`docs/audits/2026-09-28-rollback-0.4.md`), 0.3 to 0.2 and back (`docs/audits/2026-09-28-rollback-0.3.md`) and 0.2 to 0.1.0 and back in a throwaway HOME, 2026-09-28, the latter repeated by two independent operator drills (`docs/audits/2026-09-28-runbook-drill*.md`); results in `docs/RUNBOOK.md` section 4 | each release |
+| Rollback rehearsed | PASS | 0.5 to 0.4 and back, from a state holding an unresolved intent, recovered once by `cubby undo` and once by `cubby run`, in a throwaway HOME, 2026-12-29 (`docs/audits/2026-12-29-rollback-0.5.md`); 0.4 to 0.3 and back (`docs/audits/2026-09-28-rollback-0.4.md`), 0.3 to 0.2 and back (`docs/audits/2026-09-28-rollback-0.3.md`) and 0.2 to 0.1.0 and back in a throwaway HOME, 2026-09-28, the latter repeated by two independent operator drills (`docs/audits/2026-09-28-runbook-drill*.md`); results in `docs/RUNBOOK.md` section 4 | each release |
 | Backups 3-2-1; restore drilled | N/A | cubby stores no data of its own worth backing up; the user's files stay on their disk and in their own backups; the journal is recovery metadata, bounded and rebuilt by use | - |
 | Load test of capacity-sensitive paths | PASS | `docs/PERFORMANCE.md`: 1 000 to 400 000 files (20x the previous ceiling; 400 000 a real run, not extrapolated), 1 to 5 repetitions in fresh processes, median and slowest, CPU and memory, journal read at 200 000 moves; limits and next steps listed; found and fixed the idle-pass compaction cost, 2026-09-28; memory of the agent's pass bounded to about 135 bytes per file (54 MB at 400 000 files, 2.6 KB per file before, audit 3 PRF-04 and SCL-02), profiled by `benchmarks/profile_pass.py` and pinned by `tests/test_bounded_pass_memory.py`; `plan` and `run` still hold 1.3 to 1.4 KB per file, listed as a limit; latency percentiles (p50 to p99 and max, nearest-rank) by `benchmarks/latency.py` (smoke-tested by `tests/test_latency_benchmark.py`), two runs on the `src/` of tag `v0.4.0`, load 21 to 27, 2026-09-28 (`docs/PERFORMANCE.md`, "Latency percentiles"): 29 970 moves p95 5.2 and 8.4 ms (budget 10), 30 passes of 1 000 files p95 2.3 and 2.7 s (budget 10 s), 50 fresh invocations each of `status`, `explain`, `plan`, `undo` within budget; two budgets missed in both runs and recorded as findings: `history` p95 1.14 and 1.74 s (budget 1 s, reads the 10.4 MB journal) and `run` of 1 000 files p95 5.7 and 6.6 s (budget 5 s, re-compacts a journal above 5 MB on every invocation: 1.55 s of a 5.92 s median in `benchmarks/run_journal_cost.py`) | when the scan, move or journal path changes |
 | Feature disable capability for high-impact features | PASS | `cubby pause` (tested against a real agent process), `dedupe` and `vendor_rename` off by config, `cubby uninstall` | each release |
@@ -119,7 +119,7 @@ containers, infrastructure, secrets.
 | SEC-20-008 to 010 | P0 | N/A | no accounts, tokens or secrets | - |
 | SEC-20-011 isolate a system | P0 | PASS | `cubby pause`, `cubby uninstall` (runbook section 1) | each release |
 | SEC-20-012 disable a high-impact feature | P0 | PASS | `cubby pause` against a real agent process (`test_the_real_agent_stops_at_a_pause_and_sorts_after_resume`); `dedupe`, `vendor_rename` switches | each release |
-| SEC-20-013 roll back | P0 | PASS | 0.4 to 0.3, 0.3 to 0.2 and 0.2 to 0.1 rehearsals recorded in `docs/RUNBOOK.md` section 4 | each release |
+| SEC-20-013 roll back | P0 | PASS | 0.5 to 0.4 (`docs/audits/2026-12-29-rollback-0.5.md`), 0.4 to 0.3, 0.3 to 0.2 and 0.2 to 0.1 rehearsals recorded in `docs/RUNBOOK.md` section 4 | each release |
 | SEC-20-015 evidence preservation | P0 | PASS | runbook section 2 | each release |
 
 ## 4. Accepted constraints and known debt
@@ -134,6 +134,7 @@ containers, infrastructure, secrets.
 
 | Date | Release tag | Gate status | Open blockers |
 |---|---|---|---|
+| 2026-12-29 | v0.5.0 (prepared, not tagged) | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Every other applicable P0 PASS or N/A; the write-ahead journal (PR #56) and the 0.5 to 0.4 rollback are the new evidence |
 | 2026-09-28 | v0.4.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; SEC-08-004, the FAIL found by audit 3, is fixed (#21); every other applicable P0 PASS or N/A |
 | 2026-09-28 | v0.3.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; every other applicable P0 PASS or N/A |
 | 2026-09-28 | v0.2.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; every other applicable P0 PASS or N/A |

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Fixed
 - A file moved by a process that died before its journal line was written
   (SIGKILL, power loss, the machine going down) could not be put back by
@@ -22,8 +24,9 @@ All notable changes to this project are documented here. The format is based on
   record kinds (`intent`, `void`) and read the completed moves as before,
   checked against the 0.3.0 and 0.4.0 readers. Costs: the journal holds about
   twice as many lines per move, up to 64 files are planned in memory at once
-  (they were one), and `cubby history` shows a crashed run only once it has
-  been recovered (`cubby undo` finds it at once). A move across disks cut in
+  (they were one), and `cubby history` does not list a run cut by a crash, before or after
+  it is recovered (it has no ledger record; `cubby undo` finds it at once,
+  measured in the 0.5 rollback rehearsal). A move across disks cut in
   the middle of the copy (a file or a folder) is not recovered: the partial
   copy stays under its real name, see the runbook. A file written to between
   its plan and its move is still recovered (identity read again at the flush,
@@ -538,7 +541,8 @@ after upgrading, then `cubby install` again to refresh the agent unit.
 - Portable `install.sh` / `uninstall.sh`.
 - Test suite covering the engine, adapters, use cases and CLI, plus a fuzz test.
 
-[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.0
 [0.4.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.4.0
 [0.3.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.3.0
 [0.2.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.2.0
