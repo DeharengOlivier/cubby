@@ -384,9 +384,158 @@ def move_no_clobber(source: Path, destination: Path) -> None:
                     exc.add_note(f"{destination} could not be removed either ({cleanup})")
                 raise
             return
+    _move_by_copy_or_rename(source, destination)
+
+
+def _move_by_copy_or_rename(source: Path, destination: Path) -> None:
+    """Move what a hard link cannot: a folder, or a file bound for another disk.
+
+    Raises:
+        FileExistsError: ``destination`` already exists.
+        OSError: The move failed; ``source`` is still in place.
+    """
     if _taken(destination):
         raise FileExistsError(errno.EEXIST, "destination exists", str(destination))
-    shutil.move(str(source), str(destination))
+    if source.is_symlink() or not (source.is_file() or source.is_dir()):
+        shutil.move(str(source), str(destination))  # a link or special file: no partial copy
+    elif source.is_dir():
+        _move_folder(source, destination)
+    else:
+        _copy_move_file(source, destination)
+
+
+def partial_path(destination: Path) -> Path:
+    """Where a copying move writes before ``destination`` exists.
+
+    A hidden name of fixed length (so a long ``destination`` name cannot make it
+    too long), in the destination's own folder (so the final rename stays on one
+    disk and is atomic). It depends on ``destination`` alone, which lets
+    recovery find the leftover of a move it knows only by its intent.
+    """
+    tag = hashlib.sha256(destination.name.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    return destination.with_name(f".cubby-partial-{tag}")
+
+
+def marker_path(destination: Path) -> Path:
+    """The mark a copying move leaves from just before its copy is renamed into place.
+
+    While it stands beside ``destination``, what is at ``destination`` is the copy
+    this move made, not a look-alike that appeared there: recovery may then finish
+    the move (see ``app.recovery``). It is removed once the source is gone.
+    """
+    return partial_path(destination).with_name(partial_path(destination).name + ".placed")
+
+
+def discard_partial(path: Path) -> None:
+    """Remove a partial copy, whether a file or a folder; absent is fine.
+
+    Raises:
+        OSError: It exists and could not be removed.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _fsync_path(path: Path) -> None:
+    """Flush a file, or a folder's entries, to disk (folders only where POSIX allows)."""
+    if os.name != "posix" and path.is_dir():
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_and_sync(source: str, destination: str) -> str:
+    shutil.copy2(source, destination, follow_symlinks=False)
+    if not Path(destination).is_symlink():
+        _fsync_path(Path(destination))
+    return destination
+
+
+def _place(partial: Path, destination: Path) -> None:
+    """Rename the finished copy to its real name, which must still be free.
+
+    Raises:
+        FileExistsError: ``destination`` was taken while the copy was written.
+        OSError: The rename failed.
+    """
+    if _taken(destination):
+        raise FileExistsError(errno.EEXIST, "destination exists", str(destination))
+    marker = marker_path(destination)
+    discard_partial(marker)
+    marker.touch()
+    _fsync_path(marker)
+    _fsync_path(destination.parent)  # the mark is durable before the name it vouches for
+    partial.replace(destination)
+    _fsync_path(destination.parent)
+
+
+def _copy_move_file(source: Path, destination: Path) -> None:
+    """Move a file across disks: write beside the destination, flush, rename, delete.
+
+    The real name never holds less than the whole file, and the source goes
+    last, so a crash leaves the source whole and at worst an orphan partial
+    that recovery removes (see ``app.recovery``).
+    """
+    partial = partial_path(destination)
+    discard_partial(partial)  # the leftover of an earlier crash, never ours to keep
+    try:
+        _copy_and_sync(str(source), str(partial))
+        _place(partial, destination)
+    except BaseException:
+        discard_partial(partial)
+        discard_partial(marker_path(destination))
+        raise
+    try:
+        source.unlink()
+    except OSError as exc:
+        # The move failed: it must change nothing, so the copy goes (it is the
+        # same bytes, and the source is still here).
+        try:
+            destination.unlink()
+            discard_partial(marker_path(destination))
+        except OSError as cleanup:
+            exc.add_note(f"{destination} could not be removed either ({cleanup})")
+        raise
+    discard_partial(marker_path(destination))
+
+
+def _move_folder(source: Path, destination: Path) -> None:
+    """Move a folder: a rename on one disk, else the same idea as a file, per tree.
+
+    The tree is copied to a partial folder beside the destination, every file
+    and folder flushed, and renamed into place in one step; the source tree is
+    removed last. A crash leaves the source whole or, once the copy has been
+    renamed, the whole tree at the destination and a source being removed:
+    recovery finishes that removal after checking each source file is in the copy.
+    """
+    try:
+        source.rename(destination)
+    except OSError:
+        pass  # another disk (EXDEV), as shutil.move does: copy instead, which reports a real fault
+    else:
+        return
+    partial = partial_path(destination)
+    discard_partial(partial)
+    try:
+        shutil.copytree(source, partial, symlinks=True, copy_function=_copy_and_sync)
+        for folder, _, _ in os.walk(partial):
+            _fsync_path(Path(folder))
+        _place(partial, destination)
+    except BaseException:
+        discard_partial(partial)
+        discard_partial(marker_path(destination))
+        raise
+    shutil.rmtree(source)
+    discard_partial(marker_path(destination))
 
 
 def _make_folder(folder: Path, root: Path) -> None:

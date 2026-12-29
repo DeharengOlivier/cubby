@@ -14,18 +14,36 @@ nothing completed. For each one the filesystem tells what happened:
   stands, so the deletion is journaled as a ``dedupe``; the source still there
   means nothing happened.
 
+- a move across disks copies to a partial name beside the destination, renames it
+  into place once whole, and deletes the source last. A crash leaves a partial
+  copy (removed here, the source being still there), or the whole copy at the
+  destination, vouched for by a mark file, with the source still in place or half
+  removed: the move is then finished, but only once every file of the source is
+  found, byte for byte, in the copy, so nothing is deleted that is not held
+  elsewhere. A look-alike at the destination with no mark is never taken as the copy.
+
 Nothing here moves a file back or deletes one but the half-finished source name
-of a hard-link move: undoing stays the user's decision, taken with ``cubby undo``.
+of a hard-link move, a partial copy, and a source whose every file the destination
+holds: undoing stays the user's decision, taken with ``cubby undo``.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..adapters.filesystem import identity, same_file
+from ..adapters.filesystem import (
+    discard_partial,
+    files_identical,
+    identity,
+    marker_path,
+    partial_path,
+    same_file,
+)
 from ..adapters.journal import Entry, Intent, Journal
 
 Logger = Callable[[str], None]
@@ -126,6 +144,77 @@ def _joined(intent: Intent) -> bool:
     return _two_names(intent.source, intent.destination)
 
 
+def _held_by(source: Path, copy: Path) -> bool:
+    """Whether every entry of ``source`` is in ``copy``, a file for a file, byte for byte.
+
+    ``source`` may be a file or a folder, whole or half removed. Links must point
+    to the same target; anything that is not a file, a folder or a link is never
+    held. Extra entries in ``copy`` do not matter: only what would be deleted does.
+
+    Raises:
+        OSError: An entry cannot be examined.
+    """
+    info = source.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return copy.is_symlink() and source.readlink() == copy.readlink()
+    if stat.S_ISREG(info.st_mode):
+        return files_identical(source, copy)
+    if not stat.S_ISDIR(info.st_mode) or not copy.is_dir() or copy.is_symlink():
+        return False
+    with os.scandir(source) as entries:
+        names = sorted(entry.name for entry in entries)
+    return all(_lexists(copy / name) and _held_by(source / name, copy / name) for name in names)
+
+
+def _finish_copying_move(intent: Intent) -> bool:
+    """Complete a move across disks whose copy is whole but whose source is not gone.
+
+    Only when the source is the file or folder the intent planned (a file is
+    checked by its recorded identity; a folder cannot be, once half removed)
+    and the destination holds all of it. Then the source is deleted, as the move
+    would have, and the move can be journaled.
+
+    Raises:
+        OSError: Either side cannot be examined or the source cannot be removed.
+    """
+    if intent.ident is None or not _lexists(intent.destination):
+        return False
+    source_info = intent.source.lstat()
+    if stat.S_ISDIR(source_info.st_mode):
+        if not intent.destination.is_dir():
+            return False
+    elif not same_file(intent.source, intent.ident):
+        return False
+    if not _held_by(intent.source, intent.destination):
+        return False
+    if stat.S_ISDIR(source_info.st_mode):
+        shutil.rmtree(intent.source)
+    else:
+        intent.source.unlink()
+    return True
+
+
+def _tidy_copying_move(intent: Intent, *, source_there: bool) -> bool:
+    """Settle what a copying move left beside its destination.
+
+    With the source still standing a partial copy is never the only one, so it is
+    removed; the mark of a copy renamed into place is kept only while it can
+    still vouch for a move to finish. Returns whether the move was finished
+    (every file of the source is in the copy the mark vouches for).
+
+    Raises:
+        OSError: A leftover could not be examined or removed.
+    """
+    if intent.op != "move":
+        return False
+    marker = marker_path(intent.destination)
+    finished = source_there and _lexists(marker) and _finish_copying_move(intent)
+    if source_there:
+        discard_partial(partial_path(intent.destination))
+    discard_partial(marker)
+    return finished
+
+
 def _settle(journal: Journal, intent: Intent) -> bool:
     """Resolve one intent. Returns whether the file had moved (else it was withdrawn).
 
@@ -133,6 +222,9 @@ def _settle(journal: Journal, intent: Intent) -> bool:
         OSError: The filesystem or the journal could not be read or written.
     """
     source_there = _lexists(intent.source)
+    if _tidy_copying_move(intent, source_there=source_there):
+        _complete(journal, intent)
+        return True
     if intent.op == "dedupe":
         if not source_there and _is_the_kept_copy(intent):
             _complete(journal, intent)
