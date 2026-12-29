@@ -1,7 +1,7 @@
-"""Reproducers for the independent review of pull request 3.
+"""Edges of `explain`, `init` and `history`.
 
-Each test failed on the reviewed commit; the review record is on the pull
-request.
+Origin: reproducers from the independent review of pull request 3; each test failed
+on the reviewed commit.
 """
 
 from __future__ import annotations

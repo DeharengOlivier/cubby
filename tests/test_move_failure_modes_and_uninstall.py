@@ -1,4 +1,7 @@
-"""Reproducers for the independent review of PR 7."""
+"""Failed deletes after a move, uninstall and heartbeat liveness, run ids in log lines.
+
+Origin: reproducers from the independent review of PR 7.
+"""
 
 from __future__ import annotations
 
