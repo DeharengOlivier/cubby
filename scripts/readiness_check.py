@@ -9,7 +9,10 @@ Three checks, each a way the register once said more than it could back:
 - every ``round N`` of mutation testing it cites is recorded in the mutation
   document it cites, as a ``Round N`` heading or an ``N:`` table row;
 - the release log (section 5) has a row for the version in ``pyproject.toml``,
-  so a release cannot be cut without recording its gate status.
+  so a release cannot be cut without recording its gate status;
+- the "Last reviewed ... at release X" line of the header does not cite a
+  release older than the newest row of the release log, so a release cannot be
+  logged while the header still says the register was reviewed at the one before.
 
 Exit 0 when the register holds, 1 and one line per problem on stderr when not.
 It uses only the standard library.
@@ -26,6 +29,9 @@ REGISTER = Path("docs") / "READINESS.md"
 _CITED = re.compile(r"`((?:docs|scripts|tests|src|\.github)/[^`\s]+)`")
 _ROUND = re.compile(r"\bround (\d+)\b", re.IGNORECASE)
 _MUTATION_DOC = re.compile(r"docs/audits/[\w.-]*mutation[\w.-]*\.md")
+_REVIEWED = re.compile(r"^Last reviewed:.*$", re.MULTILINE)
+_REVIEWED_AT = re.compile(r"\bat release v?(\d+(?:\.\d+)*)")
+_LOG_ROW = re.compile(r"^\|[^|\n]*\|\s*v(\d+(?:\.\d+)*)\s*\|", re.MULTILINE)
 _LOG_HEADING = re.compile(r"^#+ .*release log", re.IGNORECASE | re.MULTILINE)
 # Characters that make a citation a pattern or a template, not a path.
 _NOT_A_PATH = set("*<>{}[]")
@@ -65,7 +71,31 @@ def check(root: Path) -> list[str]:
         problems.append(f"{REGISTER} has no release log section")
     elif not re.search(rf"^\|[^|\n]*\|\s*v{re.escape(version)}\s*\|", log, re.MULTILINE):
         problems.append(f"the release log of {REGISTER} has no row for v{version} (pyproject.toml)")
+    if log is not None:
+        problems.extend(_stale_header(text, log))
     return problems
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _stale_header(text: str, log: str) -> list[str]:
+    """The header's review line must cite the newest release of the log."""
+    reviewed = _REVIEWED.search(text)
+    rows = _LOG_ROW.findall(log)
+    if not reviewed or not rows:
+        return []
+    cited = _REVIEWED_AT.search(reviewed.group(0))
+    if not cited:
+        return [f'the "Last reviewed" line in the header of {REGISTER} cites no "at release X"']
+    latest = max(rows, key=_version_key)
+    if _version_key(cited.group(1)) < _version_key(latest):
+        return [
+            f"the header of {REGISTER} says it was last reviewed at release {cited.group(1)}, "
+            f"older than the latest release log row v{latest}"
+        ]
+    return []
 
 
 def _missing_rounds(root: Path, text: str) -> list[str]:
