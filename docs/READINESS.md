@@ -97,7 +97,7 @@ containers, infrastructure, secrets.
 | SEC-13-008, 009 | P0 | PASS | `permissions: contents: read` default; every action pinned by commit SHA | each release |
 | SEC-13-010 | P0 | N/A | no container | - |
 | SEC-14-001, 002 | P0 | PASS | branch protection (section 2); review records on every PR, #6 reviewed after its merge; the record must name the merged head (`Reviewed head:`, section 2) | each release |
-| SEC-14-003 MFA on every account with access | P0 | NOT_VERIFIED | one account; the CI token cannot read the 2FA flag. Confirm in GitHub settings, or run `gh auth refresh -s user` and `gh api user -q .two_factor_authentication` | each release |
+| SEC-14-003 MFA on every account with access | P0 | PASS | one account; `gh api user -q .two_factor_authentication` returned `true` on 2026-12-29 (maintainer token with the user scope; the CI token cannot read the flag) | each release |
 | SEC-14-004 minimal repository permissions | P0 | PASS | one collaborator (the owner), 2026-09-28 | each release |
 | SEC-14-005, 006, 007, 008, 010 | P0 | PASS | scanning enabled; PR and release history; read-only token; the only write job publishes a release from a tag on `main` | each release |
 | SEC-14-009 | P0 | N/A | no staging or production environment | - |
@@ -134,7 +134,7 @@ containers, infrastructure, secrets.
 
 | Date | Release tag | Gate status | Open blockers |
 |---|---|---|---|
-| 2026-12-29 | v0.5.0 (prepared, not tagged) | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Every other applicable P0 PASS or N/A; the write-ahead journal (PR #56) and the 0.5 to 0.4 rollback are the new evidence |
+| 2026-12-29 | v0.5.0 | PASS | Every applicable P0 PASS or N/A; SEC-14-003 verified on 2026-12-29; the write-ahead journal (PR #56) and the 0.5 to 0.4 rollback are the new evidence |
 | 2026-09-28 | v0.4.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; SEC-08-004, the FAIL found by audit 3, is fixed (#21); every other applicable P0 PASS or N/A |
 | 2026-09-28 | v0.3.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; every other applicable P0 PASS or N/A |
 | 2026-09-28 | v0.2.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; every other applicable P0 PASS or N/A |
