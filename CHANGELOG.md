@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- A move across disks (a file, or a folder) cut in the middle of the copy, by a crash or
+  a power loss, left a truncated file or half a folder under its real name in the
+  category folder, with the original still in place. The copy now goes to a hidden partial
+  name in the destination folder, is flushed to disk, and is renamed into place only when
+  whole; the original is deleted last. The next pass and `cubby undo` remove a partial copy
+  whose original still stands and finish a move whose copy was renamed into place, after
+  checking that every file of the original is in the copy. A move on one disk (a link or a
+  rename) is unchanged, and so is the journal format: nothing new is written, so 0.3 to 0.5
+  readers read it as before. Reproduced with a child process killed (`os._exit` and SIGKILL)
+  mid-copy and before the original is deleted, for a file and for a folder
+  (`tests/test_cross_device_crash.py`).
+
 ## [0.5.0] - 2026-12-29
 
 ### Fixed

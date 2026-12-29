@@ -159,14 +159,25 @@ moves them, then writes the move lines. Nothing to do by hand:
 - `cubby history` does not list a run cut by a crash, before or after it is settled (the run
   has no ledger record; measured in `docs/audits/2026-12-29-rollback-0.5.md`). Run `cubby undo`
   (it finds the run) rather than judging from `history` alone.
-- Not covered: a move across disks cut in the middle of the copy. `shutil.move` copies
-  straight to the destination name, so a file (not only a folder) is left half written under
-  its real name in the category folder, with the original still in place. Recovery sees the
-  source present and no matching identity, withdraws the intent and removes nothing. To find
-  it: after a crash with the watched folder and a category folder on different disks, look for
-  a file in the category folder that is smaller than the file of the same name in the watched
-  folder (`ls -l` both, or `cmp`), and delete the partial copy by hand; the next pass moves the
-  original again. On one disk the move is a rename or a link and cannot be cut this way.
+- A move across disks (the watched folder and a category folder on different disks) is
+  copied, not renamed, and used to be cut in two by a crash: the file, or half a folder, was
+  left under its real name, truncated. It no longer is. The copy is written to a hidden
+  partial name in the destination folder (`.cubby-partial-<16 hex digits>`), flushed to disk,
+  then renamed to its real name, and only then is the original deleted; a folder is copied
+  whole the same way, then renamed in one step. A hidden `.placed` mark beside it exists from
+  just before that rename until the original is gone. After a crash, nothing to do by hand:
+  the next pass and `cubby undo` remove a partial copy whose original still stands, and
+  finish a move whose copy was renamed into place (the original is deleted, and the move is
+  journaled so `cubby undo` can put it back) only when the mark is there and every file of
+  the original is in the copy, byte for byte. A copy with no mark is never taken as ours:
+  both copies stay and the file is filed again as `name (1)`.
+- What a crash across disks can still leave: a hidden `.cubby-partial-*` entry in a category
+  folder when its original is gone (never removed, since it could be the only copy; look
+  inside before deleting it), and a folder whose original was half removed when that original
+  was edited meanwhile (both copies stay; the original is filed again as `name (1)`). A move
+  that fails on the disk (full, read-only) removes its partial copy and leaves the original.
+  Not covered: a power loss on a disk or a mount that does not honour `fsync` (some network
+  shares), where the rename may reach the disk before the bytes.
 - A file that was written to between being planned and being moved is still recovered: the
   intent is read again just before the group moves, and recovery also accepts the same inode
   with a changed size or time once the source name is gone. A file whose identity could not be
