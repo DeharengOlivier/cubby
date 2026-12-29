@@ -85,8 +85,8 @@ def _two_names(source: Path, destination: Path) -> bool:
     return (old.st_dev, old.st_ino) == (new.st_dev, new.st_ino)
 
 
-def _settle(journal: Journal, intent: Intent) -> str:
-    """Resolve one intent. Returns ``"moved"`` or ``"withdrawn"``.
+def _settle(journal: Journal, intent: Intent) -> bool:
+    """Resolve one intent. Returns whether the file had moved (else it was withdrawn).
 
     Raises:
         OSError: The filesystem or the journal could not be read or written.
@@ -95,14 +95,14 @@ def _settle(journal: Journal, intent: Intent) -> str:
     if intent.op == "dedupe":
         if not source_there and _lexists(intent.destination):
             _complete(journal, intent)
-            return "moved"
+            return True
     elif _arrived(intent, source_gone=not source_there):
         if source_there and _two_names(intent.source, intent.destination):
             intent.source.unlink()  # finish the move the crash cut in two
         _complete(journal, intent)
-        return "moved"
+        return True
     journal.void(intent.run, intent.seq)
-    return "withdrawn"
+    return False
 
 
 def _complete(journal: Journal, intent: Intent) -> None:
@@ -132,12 +132,12 @@ def recover(journal: Journal, *, full: bool, log: Logger = _noop) -> Recovered:
     result = Recovered()
     for intent in journal.unfinished(0 if full else journal.clean_offset()):
         try:
-            outcome = _settle(journal, intent)
+            moved = _settle(journal, intent)
         except OSError as exc:
             result.failed += 1
             log(f"could not tell whether {intent.source.name} was moved: {exc}")
             continue
-        if outcome == "moved":
+        if moved:
             result.moved += 1
             log(f"recovered {intent.source.name}: moved before the crash, now undoable")
         else:
