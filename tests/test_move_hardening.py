@@ -1,0 +1,456 @@
+"""The last windows of a copying move: a name taken late, a rename that fails, a crash.
+
+``test_cross_device_move.py`` pins the happy path and the recovery states; these tests
+close what the review of the copying move left open: a file created at the destination
+after the free check must never be overwritten, only another disk (EXDEV) may send a
+folder to the copying path, the order of the flushes against the source delete is
+observed, and the two crash points around the end of a folder move are recovered.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import stat
+from pathlib import Path
+
+import pytest
+
+from cubby.adapters import filesystem
+from cubby.adapters.filesystem import identity, marker_path, move_no_clobber, partial_path
+from cubby.adapters.journal import Entry, Intent, Journal
+from cubby.app.recovery import recover
+from cubby.app.undo import undo_run
+from tests.helpers import aged_file
+
+
+class Crash(BaseException):
+    """Stands for a process killed at one point (not an Exception, so nothing catches it)."""
+
+
+@pytest.fixture
+def other_disk(monkeypatch):
+    """Links and renames out of the ``in`` folder fail with EXDEV; the rest is real."""
+
+    def guard(real):
+        def call(src, dst, *args, **kwargs):
+            if Path(os.fspath(src)).parent.name == "in":
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real(src, dst, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr("os.link", guard(os.link))
+    monkeypatch.setattr("os.rename", guard(os.rename))
+
+
+def _journal(tmp_path: Path) -> Journal:
+    return Journal(tmp_path / "state" / "journal.jsonl")
+
+
+def _listing(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
+
+
+def _album(root: Path) -> Path:
+    (root / "sub").mkdir(parents=True)
+    (root / "one.txt").write_text("1")
+    (root / "sub" / "two.txt").write_text("2")
+    return root
+
+
+def _intent(source: Path, destination: Path) -> Intent:
+    return Intent("r1", 0, "move", source, destination, identity(source))
+
+
+def _appear_when_marker_is_cleared(monkeypatch, destination: Path, make) -> None:
+    """Run ``make`` the moment the copy is about to be placed, after the free check."""
+    real = filesystem.discard_partial
+    marker = marker_path(destination)
+
+    def discard(path):
+        real(path)
+        if path == marker and not destination.exists():
+            make()
+
+    monkeypatch.setattr(filesystem, "discard_partial", discard)
+
+
+# --- no clobber at the placement ---------------------------------------------
+
+
+def test_a_file_created_after_the_free_check_is_never_overwritten(tmp_path, monkeypatch):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    _appear_when_marker_is_cleared(
+        monkeypatch, destination, lambda: destination.write_text("someone else's")
+    )
+
+    with pytest.raises(FileExistsError):
+        filesystem._copy_move_file(source, destination)
+
+    assert destination.read_text() == "someone else's"
+    assert source.read_text() == "payload"
+    assert _listing(destination.parent) == ["a.txt"]
+
+
+def test_a_link_that_is_not_supported_falls_back_to_a_checked_rename(tmp_path, monkeypatch):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+
+    def no_links(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr("os.link", no_links)
+
+    filesystem._copy_move_file(source, destination)
+
+    assert destination.read_text() == "payload"
+    assert not source.exists()
+    assert _listing(destination.parent) == ["a.txt"]
+
+
+def test_without_links_a_name_taken_before_the_rename_still_fails(tmp_path, monkeypatch):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    monkeypatch.setattr(
+        "os.link", lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EPERM, "no links"))
+    )
+    destination.write_text("someone else's")
+
+    with pytest.raises(FileExistsError):
+        filesystem._copy_move_file(source, destination)
+
+    assert destination.read_text() == "someone else's"
+    assert source.read_text() == "payload"
+
+
+def test_a_partial_that_cannot_be_unlinked_after_the_link_changes_nothing(tmp_path, monkeypatch):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    real_unlink = Path.unlink
+    partial = partial_path(destination)
+
+    def unlink(self, *args, **kwargs):
+        if self == partial and destination.exists() and not getattr(unlink, "failed", False):
+            unlink.failed = True  # type: ignore[attr-defined]
+            raise PermissionError(errno.EACCES, "denied")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    with pytest.raises(PermissionError):
+        filesystem._copy_move_file(source, destination)
+
+    assert source.read_text() == "payload"
+    assert _listing(destination.parent) == []  # no second name of the copy is left
+
+
+def test_a_crash_between_the_link_and_the_unlink_of_the_partial_is_finished(tmp_path):
+    # The state a kill leaves: the copy linked at its name, its partial name still
+    # standing (a hard link to it), the mark placed, the source whole.
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    journal.intend([_intent(source, destination)])
+    shutil.copy2(source, partial_path(destination))
+    marker_path(destination).touch()
+    os.link(partial_path(destination), destination)
+
+    assert recover(journal, full=True).moved == 1
+
+    assert not source.exists()
+    assert destination.read_text() == "payload"
+    assert _listing(destination.parent) == ["a.txt"]
+
+
+# --- folders: the placement is a rename --------------------------------------
+#
+# A directory cannot be hard-linked, and a portable no-replace rename does not exist.
+# ``rename`` onto a non-empty directory fails by itself, so a folder that someone
+# filled in the window is never overwritten; only a directory that is still EMPTY
+# can be replaced (nothing in it is lost). That residual is in docs/THREAT-MODEL.md.
+
+
+def test_a_folder_that_appears_with_content_in_the_window_is_not_overwritten(
+    tmp_path, other_disk, monkeypatch
+):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+
+    def theirs():
+        destination.mkdir()
+        (destination / "theirs.txt").write_text("keep")
+
+    _appear_when_marker_is_cleared(monkeypatch, destination, theirs)
+
+    with pytest.raises(OSError, match=r"[Nn]ot empty|exists"):
+        move_no_clobber(source, destination)
+
+    assert (destination / "theirs.txt").read_text() == "keep"
+    assert (source / "sub" / "two.txt").read_text() == "2"
+    assert _listing(destination.parent) == ["album"]
+
+
+def test_an_empty_folder_that_appears_in_the_window_is_replaced_and_nothing_is_lost(
+    tmp_path, other_disk, monkeypatch
+):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    _appear_when_marker_is_cleared(monkeypatch, destination, destination.mkdir)
+
+    move_no_clobber(source, destination)
+
+    assert (destination / "sub" / "two.txt").read_text() == "2"
+    assert not source.exists()
+
+
+# --- only EXDEV sends a folder to the copying path ---------------------------
+
+
+def test_a_folder_rename_that_fails_for_another_reason_is_not_turned_into_a_copy(
+    tmp_path, monkeypatch
+):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+
+    def denied(src, dst, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    copies: list[object] = []
+    monkeypatch.setattr("os.rename", denied)
+    monkeypatch.setattr(shutil, "copytree", lambda *a, **k: copies.append(a))
+
+    with pytest.raises(PermissionError):
+        move_no_clobber(source, destination)
+
+    assert copies == []
+    assert _listing(destination.parent) == []
+    assert (source / "one.txt").read_text() == "1"
+
+
+def test_a_folder_rename_that_fails_with_exdev_is_copied(tmp_path, other_disk):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+
+    move_no_clobber(source, destination)
+
+    assert (destination / "one.txt").read_text() == "1"
+    assert not source.exists()
+
+
+# --- the order of the flushes against the source delete ----------------------
+
+
+def _observe(monkeypatch, parent: Path, source: Path) -> list[str]:
+    """Record the flush of ``parent`` and of other files, and the first removal of ``source``."""
+    events: list[str] = []
+    real_fsync = os.fsync
+    parent_id = (parent.stat().st_dev, parent.stat().st_ino)
+
+    def fsync(fd):
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == parent_id:
+            events.append("fsync destination folder")
+        elif stat.S_ISDIR(info.st_mode):
+            events.append("fsync inner folder")
+        else:
+            events.append("fsync file")
+        return real_fsync(fd)
+
+    monkeypatch.setattr("os.fsync", fsync)
+    return events
+
+
+def test_the_destination_folder_is_flushed_before_a_file_source_is_deleted(
+    tmp_path, other_disk, monkeypatch
+):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    events = _observe(monkeypatch, destination.parent, source)
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == source:
+            events.append("delete source")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    move_no_clobber(source, destination)
+
+    assert events == ["fsync file", "fsync destination folder", "delete source"]
+
+
+def test_the_destination_folder_is_flushed_before_a_folder_source_is_removed(
+    tmp_path, other_disk, monkeypatch
+):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    events = _observe(monkeypatch, destination.parent, source)
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) == source:
+            events.append("delete source")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+
+    move_no_clobber(source, destination)
+
+    assert events.count("fsync destination folder") == 1
+    assert events.index("fsync destination folder") < events.index("delete source")
+    # Every file and inner folder was flushed before the rename into place as well.
+    assert events.index("fsync file") < events.index("fsync destination folder")
+    assert events[-1] == "delete source"
+
+
+# --- a crash at each end of the folder removal -------------------------------
+
+
+def _crash_folder_move(tmp_path: Path, monkeypatch, *, where: str) -> tuple[Journal, Path, Path]:
+    journal = _journal(tmp_path)
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+    journal.intend([_intent(source, destination)])
+    marker = marker_path(destination)
+    real_rmtree, real_discard = shutil.rmtree, filesystem.discard_partial
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) == source and where == "before-source-removal":
+            raise Crash
+        return real_rmtree(path, *args, **kwargs)
+
+    def discard(path):
+        if path == marker and where == "before-marker-removal" and not source.exists():
+            raise Crash
+        return real_discard(path)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    monkeypatch.setattr(filesystem, "discard_partial", discard)
+    with pytest.raises(Crash):
+        move_no_clobber(source, destination)
+    monkeypatch.undo()
+    return journal, source, destination
+
+
+def test_a_crash_after_the_copy_is_placed_and_before_the_source_removal_is_finished(
+    tmp_path, other_disk, monkeypatch
+):
+    journal, source, destination = _crash_folder_move(
+        tmp_path, monkeypatch, where="before-source-removal"
+    )
+    assert source.exists()
+    assert marker_path(destination).exists()
+
+    assert recover(journal, full=True).moved == 1
+
+    assert not source.exists()
+    assert _listing(destination.parent) == ["album"]
+    assert (destination / "sub" / "two.txt").read_text() == "2"
+    assert undo_run(journal).restored == 1
+    assert (source / "one.txt").read_text() == "1"
+
+
+def test_a_crash_after_the_source_removal_and_before_the_marker_removal_is_tidied(
+    tmp_path, other_disk, monkeypatch
+):
+    journal, source, destination = _crash_folder_move(
+        tmp_path, monkeypatch, where="before-marker-removal"
+    )
+    assert not source.exists()
+    assert marker_path(destination).exists()
+
+    assert recover(journal, full=True).moved == 1
+
+    assert _listing(destination.parent) == ["album"]
+    assert undo_run(journal).restored == 1
+    assert (source / "sub" / "two.txt").read_text() == "2"
+
+
+# --- an undo across disks cut by a crash (review finding L2) -----------------
+#
+# Undo is not journaled: its copying move leaves, at the watched folder, a partial
+# or a placed copy with its mark, while the category copy is still whole. The next
+# undo of the entry settles those leftovers instead of filing a duplicate "(1)".
+
+
+def _pending(tmp_path: Path, name: str, *, folder: bool = False) -> tuple[Journal, Path, Path]:
+    """A run that filed ``name`` from ``Downloads`` into a category; returns both paths."""
+    journal = _journal(tmp_path)
+    source = tmp_path / "Downloads" / name
+    destination = tmp_path / "Documents" / name
+    destination.parent.mkdir(parents=True)
+    source.parent.mkdir()
+    if folder:
+        _album(destination)
+    else:
+        destination.write_text("payload")
+    journal.intend([Intent("r1", 0, "move", source, destination, identity(destination))])
+    journal.record(Entry("r1", 0, "move", source, destination, identity(destination)))
+    return journal, source, destination
+
+
+def test_an_undo_cut_after_the_copy_was_placed_is_finished_not_duplicated(tmp_path):
+    journal, source, destination = _pending(tmp_path, "a.txt")
+    shutil.copy2(destination, source)  # placed in the watched folder, mark standing
+    marker_path(source).touch()
+    shutil.copy2(destination, partial_path(source))  # a linked partial may stand too
+
+    result = undo_run(journal)
+
+    assert (result.restored, result.failed) == (1, [])
+    assert _listing(source.parent) == ["a.txt"]
+    assert source.read_text() == "payload"
+    assert not destination.exists()
+
+
+def test_an_undo_cut_after_a_folder_copy_was_placed_is_finished_not_duplicated(tmp_path):
+    journal, source, destination = _pending(tmp_path, "album", folder=True)
+    shutil.copytree(destination, source)
+    marker_path(source).touch()
+
+    result = undo_run(journal)
+
+    assert result.restored == 1
+    assert _listing(source.parent) == ["album"]
+    assert (source / "sub" / "two.txt").read_text() == "2"
+    assert not destination.exists()
+
+
+def test_an_undo_cut_mid_copy_removes_the_partial_and_restores_under_the_name(tmp_path):
+    journal, source, _ = _pending(tmp_path, "a.txt")
+    partial_path(source).write_text("pay")  # half a file, no mark
+
+    result = undo_run(journal)
+
+    assert result.restored == 1
+    assert _listing(source.parent) == ["a.txt"]
+    assert source.read_text() == "payload"
+
+
+def test_a_marked_look_alike_that_is_not_the_copy_is_kept_and_nothing_is_deleted(tmp_path):
+    journal, source, _ = _pending(tmp_path, "a.txt")
+    source.write_text("a different file with the same name")
+    marker_path(source).touch()
+
+    result = undo_run(journal)
+
+    assert result.restored == 1
+    assert source.read_text() == "a different file with the same name"
+    assert (source.parent / "a (1).txt").read_text() == "payload"
+    assert _listing(source.parent) == ["a (1).txt", "a.txt"]

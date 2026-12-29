@@ -461,19 +461,58 @@ def _copy_and_sync(source: str, destination: str) -> str:
 
 
 def _place(partial: Path, destination: Path) -> None:
-    """Rename the finished copy to its real name, which must still be free.
+    """Put the finished copy at its real name, which must still be free.
+
+    A file is hard-linked into place and the partial name then removed: the link
+    fails atomically if anything, a file made by someone else after the check
+    below included, already stands at the name, so it is never overwritten. A
+    folder cannot be linked and no portable rename refuses an existing name, so it
+    is renamed: that fails by itself on a non-empty folder, and replaces only an
+    empty one created in the window (nothing in it is lost; see the threat model).
 
     Raises:
         FileExistsError: ``destination`` was taken while the copy was written.
-        OSError: The rename failed.
+        OSError: The placement failed; ``destination`` is as it was.
     """
     if _taken(destination):
         raise FileExistsError(errno.EEXIST, "destination exists", str(destination))
     marker = marker_path(destination)
     discard_partial(marker)
     marker.touch()  # not flushed itself: the flush below covers it, and a lost mark only
-    partial.replace(destination)  # makes recovery keep both copies, never delete one
+    if partial.is_dir() and not partial.is_symlink():  # makes recovery keep both copies
+        partial.replace(destination)
+    else:
+        _link_into_place(partial, destination)
     _fsync_path(destination.parent)  # the rename is on disk before the source can go
+
+
+def _link_into_place(partial: Path, destination: Path) -> None:
+    """Give a copied file its real name without ever replacing a file there.
+
+    Raises:
+        FileExistsError: ``destination`` exists.
+        OSError: The placement failed; ``destination`` is as it was.
+    """
+    try:
+        os.link(partial, destination)
+    except OSError as exc:
+        if exc.errno not in _NO_LINK:
+            raise  # EEXIST (a name taken late) included
+        # No hard links here (a share, a filesystem without them): a checked rename,
+        # whose window is small and which cubby's lock keeps to other programs.
+        if _taken(destination):
+            raise FileExistsError(errno.EEXIST, "destination exists", str(destination)) from None
+        partial.replace(destination)
+        return
+    try:
+        partial.unlink()
+    except OSError as exc:
+        # Left alone the copy would have two names; the move must change nothing.
+        try:
+            destination.unlink()
+        except OSError as cleanup:
+            exc.add_note(f"{destination} could not be removed either ({cleanup})")
+        raise
 
 
 def _copy_move_file(source: Path, destination: Path) -> None:
@@ -517,8 +556,9 @@ def _move_folder(source: Path, destination: Path) -> None:
     """
     try:
         source.rename(destination)
-    except OSError:
-        pass  # another disk (EXDEV), as shutil.move does: copy instead, which reports a real fault
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise  # a permission, a missing parent: not "another disk", and no copy will fix it
     else:
         return
     partial = partial_path(destination)
