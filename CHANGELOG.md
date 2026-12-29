@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
 ### Fixed
 - A move across disks (a file, or a folder) cut in the middle of the copy, by a crash or
   a power loss, left a truncated file or half a folder under its real name in the
@@ -554,7 +556,8 @@ after upgrading, then `cubby install` again to refresh the agent unit.
 - Portable `install.sh` / `uninstall.sh`.
 - Test suite covering the engine, adapters, use cases and CLI, plus a fuzz test.
 
-[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.1
 [0.5.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.0
 [0.4.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.4.0
 [0.3.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.3.0
