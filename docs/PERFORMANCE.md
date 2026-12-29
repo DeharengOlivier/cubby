@@ -288,6 +288,75 @@ run, as a check of how much the load moves it:
   not a defect that shows idle. No change was made to `history`; the next step stays the
   per-run index in the table below.
 
+## Latency percentiles on 0.5.0
+
+The section above is the record of 0.4.0 and is kept as measured. This one re-runs it on
+v0.5.0, as the audit of 2026-12-29 asked (PRF-01), on the CI VM, for the write-ahead journal
+and the compaction fix that came after the first measurement.
+
+**Method.** The same command and parameters as the 0.4.0 runs: `python benchmarks/latency.py`
+with its defaults (1 000 files, 30 passes, 50 invocations, ledger of 2 000 runs, journal of
+50 000 undoable moves), two full runs one after the other, run under `nice -n 10` from a
+fresh clone of tag `v0.5.0` (`64fb50c`), `PYTHONPATH=src:benchmarks`, 2026-12-29. Run 1 took
+2 min 47 s, run 2 2 min 47 s. Conditions as the script recorded them: AMD EPYC 9V74 (16 vCPU),
+64 GB RAM, Linux 7.0.0-1020-azure, Python 3.12.3, ext4. The VM was shared. Load average
+(1, 5, 15 minutes) was 29.0 / 39.0 / 42.4 before run 1 and 33.4 / 37.1 / 41.2 after it, and
+43.2 / 38.1 / 40.8 after run 2, on 16 CPUs: about 1.8 to 2.7 runnable tasks per CPU, against 1.8
+to 2.2 per CPU for the 0.4.0 runs (21.0 to 26.9 on 12 CPUs).
+
+What is not the same as for 0.4.0, so the two columns are not a controlled A/B of the code:
+the machine (16 vCPU on a newer kernel and Python 3.12, against 12 vCPU, Linux 6.8 and Python
+3.11), and `benchmarks/latency.py` itself, which since 0.4.0 repeats the first compaction
+outside the timed commands (`restore_state`, commit `18de39c`), as on a machine that has run
+cubby before. The percentiles are nearest-rank, and a p99 of the pass and command rows is
+their slowest run (30 and 50 samples), as before.
+
+**Results**, milliseconds unless marked. Before is 0.4.0, run 1 (the table above); after is
+0.5.0, run 1, with the p95 of run 2 as the check against load:
+
+| Path | n | p50 before | p50 after | p95 before | p95 after | p99 after | max after | p95 budget | Met | p95, run 2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| move | 29,970 | 0.50 | 0.13 | 5.19 | 0.20 | 19.09 | 142.55 | 10 | yes | 0.20 |
+| pass, 1 000 files | 30 | 1.32 s | 475 | 2.32 s | 523 | 692 | 692 | 10 s | yes | 607 |
+| idle pass | 30 | 0.84 | 1.05 | 4.48 | 1.56 | 2.85 | 2.85 | 100 | yes | 1.23 |
+| `cubby --version` | 50 | 232 | 140 | 388 | 162 | 164 | 164 | 1 000 | yes | 165 |
+| `cubby status` | 50 | 279 | 171 | 439 | 196 | 213 | 213 | 1 000 | yes | 188 |
+| `cubby history` | 50 | 821 | 418 | 1 140 | 448 | 460 | 460 | 1 000 | yes | 467 |
+| `cubby explain FILE` | 50 | 248 | 153 | 392 | 169 | 176 | 176 | 1 000 | yes | 171 |
+| `cubby plan` | 50 | 410 | 245 | 604 | 268 | 271 | 271 | 2 000 | yes | 275 |
+| `cubby run` | 50 | 3.62 s | 697 | 5.68 s | 844 | 869 | 869 | 5 s | yes | 790 |
+| `cubby undo` | 50 | 1.74 s | 585 | 2.84 s | 644 | 711 | 711 | 5 s | yes | 658 |
+
+**Budgets.** Every p95 budget is met, in both runs. The two that 0.4.0 missed are met by a
+wide margin: `cubby history` (p95 448 and 467 ms against 1 000) and `cubby run` (844 and
+790 ms against 5 000). No budget is missed, so there is no new miss to explain. What the
+measurements do and do not say about why:
+
+- **`cubby run`: measured.** `python benchmarks/run_journal_cost.py` (defaults) on this VM,
+  same load: median 0.72 s with the journal as built, 0.69 s with it removed (0.4.0: 5.92 s
+  and 4.37 s, so the journal added 1.55 s; now 0.03 s). One profiled run: journal compaction
+  0.00 s (0.4.0: 1.99 s), the pass 1.06 s (0.4.0: 5.62 s). The fall is the compaction
+  remembered across processes, plus a faster machine for the rest.
+- **`cubby history` and the other interactive commands: the machine, not shown to be the
+  code.** Every command that does not touch the journal fell too (`--version` 232 to 140 ms
+  at the median), by 38 to 40%, and `history` fell by 49%, so most of its gain follows the
+  interpreter and the CPU. This run cannot separate the two: no 0.4.0 `history` was run on
+  this VM. The earlier idle-machine measurement of 0.4.0 (p95 0.27 to 0.30 s on 8 CPUs, see
+  above) is the better comparison, and this 0.5.0 figure on a loaded host (p95 0.45 s) is
+  higher than it, as a loaded host should give.
+- **The write-ahead cost is not visible in this table.** The pass and the move have no
+  0.4.0 run on this VM either, and the idle pass moved from 0.84 to 1.05 ms at the median in
+  the opposite direction to the machine gain, which is the extra journal read for unfinished
+  intents (the clean mark keeps it to the lines written since the last pass). The cost of the
+  fsync per group (0.15 to 0.18 s per 1 000-file pass) is in the section "Write-ahead
+  journal" below, measured on one machine with the benchmarks of the two versions side by
+  side. The pass of 475 ms here already contains that cost.
+- **The tail of the move is the machine.** p95 0.20 ms, p99 19 ms in both runs (0.4.0: 16 ms),
+  a slowest of 59 to 143 ms on files that are all alike. The move has a p95 budget only.
+
+Not verified: a 0.4.0 run on this VM (it would separate the code from the machine; it needs a
+checkout of `v0.4.0` and the 0.4.0 benchmark script) and any run on an idle host.
+
 ## Write-ahead journal
 
 Every move is now announced (an intent line) before it is made, in groups of up to 64 files or
@@ -347,7 +416,7 @@ ones on a loaded 12-CPU machine and are left as measured.
 | Memory of the agent's pass | 135 bytes per file: 54 MB at 400 000 files (measured), about 135 MB at a million | none on any machine that runs a desktop | the listing itself: sort names in chunks on disk, only if folders of tens of millions of files appear |
 | Memory of `cubby plan` and `cubby run` | 1.3 to 1.4 KB per file: `plan` 530 MB at 400 000 files, `run` 275 MB at 200 000 (measured) | a first manual sort of a very large folder on a small machine; the agent is not affected | print as it goes, in folder order rather than grouped (an output change), or group through a temporary file |
 | Reading a large journal | 200 000 undoable moves: 1.3 to 1.6 s for `history` or `undo` (was 6 s) | interactive commands wait a second | a per-run index, so a command reads only the lines it needs |
-| Journal size | 150 to 400 bytes per move (it records both paths), never dropped while undoable | 30 to 80 MB after 200 000 moves nobody undid | an age limit on undo, if users ask for one |
+| Journal size | 150 to 400 bytes per move in 0.4.0 (it records both paths); 0.5.0 also writes an intent per move, so about twice that: 595 bytes per move measured on 1 000 files with paths of about 70 characters (intent and move lines together), never dropped while undoable | 60 to 160 MB after 200 000 moves nobody undid (twice the 0.4.0 figure, extrapolated, not measured; 0.4.0: 30 to 80 MB) | an age limit on undo, if users ask for one |
 
 A Downloads folder with a few thousand files is two orders of magnitude below every limit.
 
