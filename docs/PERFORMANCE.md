@@ -379,6 +379,24 @@ the budgets above. Undo and the first run read the journal for unfinished intent
 cannot hold one are skipped without parsing, which removed a 0.4 s regression found on the
 first measurement. Memory: a pass holds up to 64 planned moves at a time.
 
+## Moves across disks
+
+A move across disks (the sorted folder and the destination on different filesystems) is now
+copy, fsync, rename, fsync the folder, then delete the source, so a crash never leaves a
+truncated file under a real name. The extra cost is deliberate: the bytes must reach the disk
+before the original is deleted. A move on one disk is unchanged (p50 0.092 to 0.088 ms, p95
+0.134 to 0.133 ms, base against branch on the same VM, which was loaded).
+
+Method: tmpfs to ext4 on the CI VM, the merge base against this branch, median of 5 runs.
+
+| Workload | Before | After |
+|---|---|---|
+| 300 files of 100 kB | 0.21 ms per file (64 ms) | about 10 ms per file (3.0 s) |
+| 5 files of 50 MB | 29 ms per file | 165 to 174 ms per file |
+
+The cost is the two fsyncs per file (the copy, then its folder) and the wait for the data to
+reach the disk; it applies only to moves across disks.
+
 ## Compaction remembered across processes
 
 `Journal.compact` now writes `journal.jsonl.compacted` (the journal's size and inode) after
