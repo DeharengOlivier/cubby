@@ -498,7 +498,8 @@ snippets: [docs/recipes.md](docs/recipes.md) and
 
 **Where cubby keeps its own files.** The state folder is `$CUBBY_STATE_DIR`, else
 `$XDG_STATE_HOME/cubby`, else `~/.local/state/cubby`. It holds `journal.jsonl`
-(every move, for undo), `runs.jsonl` (the run ledger, trimmed to its last 2000
+(every move, for undo) with `journal.jsonl.compacted` (a few bytes: its size after
+the last compaction), `runs.jsonl` (the run ledger, trimmed to its last 2000
 runs past 2 MB), `heartbeat.json`, `paused.json`, `cubby.lock` and, except on
 macOS, `cubby.log` (JSON lines, rotated at 1 MB). Every file is created readable by you only, since
 they name what you downloaded.

@@ -276,9 +276,46 @@ run, as a check of how much the load moves it:
 
   The compaction is the one that is not the file's own cost. The agent tries it again only
   once the journal has doubled since its last attempt (section "A defect this benchmark
-  found"), but that memory lives in the process: every `cubby run` starts without it, so
-  past 5 MB each run re-reads a journal it cannot shrink. The next step, if it matters, is
-  to keep the size at the last compaction in the state folder.
+  found"), but that memory lived in the process: every `cubby run` started without it, so
+  past 5 MB each run re-read a journal it could not shrink. **Fixed after this measurement**
+  (section "Compaction remembered across processes" below).
+- **`cubby history` misses its budget only under load.** On an idle 8-CPU machine its p95
+  is 0.27 to 0.30 s (see the section below), not 1.14 to 1.74 s. A profile of one `history`
+  puts 0.39 of its 0.52 s (profiled) in `_group`, which parses and validates each of the
+  50 000 journal lines once: pure CPU, linear in the journal. With 24 busy processes on 8
+  CPUs the same `history` takes a median 1.32 s and p95 1.56 s (1.37 and 1.60 s after the
+  fix below, which does not touch it), and `status` 0.56 s: the miss is a CPU-starved host,
+  not a defect that shows idle. No change was made to `history`; the next step stays the
+  per-run index in the table below.
+
+## Compaction remembered across processes
+
+`Journal.compact` now writes `journal.jsonl.compacted` (the journal's size and inode) after
+every compaction attempt, and a new process reads it before deciding. A rewrite changes the
+inode, so a hint for another file, or one larger than the file, is ignored; a missing or
+damaged hint costs one compaction. Test:
+`test_a_new_process_does_not_reread_a_journal_that_cannot_shrink`, which fails on the old
+code (the journal is read three times in three new processes, not zero).
+
+Before and after, same machine (AMD EPYC 9V74, 8 CPUs, load average 3 to 9 from other
+work), same state (1 000 files, ledger of 2 000 runs, journal of 50 000 undoable moves,
+10.4 MB), `benchmarks/run_journal_cost.py --rounds 10` and `benchmarks/latency.py`. The
+benchmarks now repeat the first compaction outside the timed commands (`restore_state`),
+as on a machine that has run cubby before; the before figures use the same benchmarks on the
+old `src/`, where that step changes nothing:
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| `cubby run`, median of 10 rounds (probe) | 0.53 s | 0.28 s |
+| journal compaction, one profiled `run` | 0.75 s | 0.00 s |
+| `cubby run`, p50 / p95 (50 runs) | 546 / 673 ms | 286 / 305 ms |
+| `cubby history`, p50 / p95 | 256 / 303 ms | 249 / 265 ms |
+| `cubby undo`, p50 / p95 | 333 / 392 ms | 324 / 352 ms |
+
+`cubby run` on this machine was within its 5 s budget before; the gain is the 0.25 s a run
+spent re-reading a journal it could not shrink, which grows with the journal (2 s at the
+load of the original measurement). The figures of the sections above are the 2026-09-28
+ones on a loaded 12-CPU machine and are left as measured.
 
 ## Limits and the next step
 
