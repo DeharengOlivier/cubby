@@ -602,3 +602,274 @@ def test_after_any_crash_undo_restores_exactly_the_files_that_moved(
             assert (root / f"f{seq}.txt").read_text() == f"content {seq}"
     assert not list((root / "Documents").glob("*"))
     assert journal.unfinished() == []
+
+
+# --- the edges the mutation run found -------------------------------------------
+
+
+def _crash_after_rename(tmp_path: Path, journal: Journal, name: str, *, seq: int = 0) -> Intent:
+    """An intent for ``name`` whose rename happened, with no completion."""
+    aged_file(tmp_path, name, f"content of {name}")
+    intent = _intent(tmp_path, name, seq=seq)
+    journal.intend([intent])
+    (tmp_path / "Documents").mkdir(exist_ok=True)
+    intent.source.rename(intent.destination)
+    return intent
+
+
+def test_a_look_alike_at_the_destination_is_not_the_file_while_the_source_stands(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "same size")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    (tmp_path / "Documents").mkdir()
+    intent.destination.write_text("same size")  # same length ...
+    stamp = source.stat().st_mtime_ns
+    os.utime(intent.destination, ns=(stamp, stamp))  # ... and time, but another file
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert source.exists()
+
+
+def test_a_directory_at_the_destination_is_not_a_moved_file(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "x")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    source.unlink()
+    intent.destination.mkdir(parents=True)
+
+    assert recover(journal, full=True).withdrawn == 1
+
+
+def test_a_recovered_move_records_the_identity_of_the_file_at_the_destination(tmp_path):
+    journal = _journal(tmp_path)
+    intent = _crash_after_rename(tmp_path, journal, "a.txt")
+
+    recover(journal, full=True)
+
+    (entry,) = journal.runs()[0].entries
+    assert entry.ident == identity(intent.destination)
+    assert entry.ident is not None
+
+
+def test_recovery_counts_every_intent_and_says_what_it_did(tmp_path):
+    journal = _journal(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        _crash_after_rename(tmp_path, journal, name, seq=len(journal.unfinished()))
+    for name in ("c.txt", "d.txt"):
+        aged_file(tmp_path, name)
+        journal.intend([_intent(tmp_path, name, seq=len(journal.unfinished()))])
+    messages: list[str] = []
+
+    result = recover(journal, full=True, log=messages.append)
+
+    assert (result.moved, result.withdrawn, result.failed) == (2, 2, 0)
+    assert messages == [
+        "recovered a.txt: moved before the crash, now undoable",
+        "recovered b.txt: moved before the crash, now undoable",
+    ]
+
+
+def test_every_intent_that_cannot_be_told_is_counted_and_reported(tmp_path, monkeypatch):
+    journal = _journal(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        aged_file(tmp_path, name)
+    journal.intend([_intent(tmp_path, "a.txt", seq=0), _intent(tmp_path, "b.txt", seq=1)])
+
+    def refuse(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr("cubby.app.recovery._lexists", refuse)
+    messages: list[str] = []
+
+    result = recover(journal, full=True, log=messages.append)
+
+    assert result.failed == 2
+    assert len(messages) == 2
+    assert messages[0].startswith("could not tell whether a.txt was moved: ")
+    assert "Permission denied" in messages[0]
+    assert len(journal.unfinished()) == 2
+
+
+def test_an_incremental_recovery_starts_at_the_mark_and_a_full_one_at_the_top(tmp_path):
+    journal = _journal(tmp_path)
+    _crash_after_rename(tmp_path, journal, "a.txt")
+    journal.mark_clean()  # as if a clean pass had followed (it would have settled a.txt)
+
+    assert recover(journal, full=False).moved == 0
+    assert recover(journal, full=True).moved == 1
+
+
+def test_undo_settles_an_intent_the_clean_mark_has_passed(tmp_path):
+    journal = _journal(tmp_path)
+    intent = _crash_after_rename(tmp_path, journal, "a.txt")
+    journal.mark_clean()
+    messages: list[str] = []
+
+    result = undo_run(journal, log=messages.append)
+
+    assert result.restored == 1
+    assert intent.source.exists()
+    assert messages[0] == "recovered a.txt: moved before the crash, now undoable"
+
+
+def test_a_mark_for_a_replaced_journal_is_not_trusted(tmp_path):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    journal.intend([_intent(tmp_path, "a.txt")])
+    journal.mark_clean()
+    size = journal.path.stat().st_size
+    inode = journal.path.stat().st_ino
+    journal.path.with_name("journal.jsonl.clean").write_text(f"{size} {inode + 1}\n")
+
+    assert journal.clean_offset() == 0
+
+
+def test_a_mark_inside_the_journal_is_used(tmp_path):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    journal.intend([_intent(tmp_path, "a.txt")])
+    journal.mark_clean()
+
+    assert journal.clean_offset() == journal.path.stat().st_size
+
+
+def test_a_move_line_before_the_intents_does_not_hide_them(tmp_path):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    journal.record(Entry("old", 0, "move", tmp_path / "x", tmp_path / "Documents" / "x"))
+    journal.intend([_intent(tmp_path, "a.txt")])
+
+    assert [i.source.name for i in journal.unfinished()] == ["a.txt"]
+
+
+def test_a_completion_for_an_unknown_intent_is_ignored(tmp_path):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    journal.intend([_intent(tmp_path, "a.txt")])
+    journal.record(Entry("other", 7, "move", tmp_path / "x", tmp_path / "Documents" / "x"))
+    journal.void("nobody", 3)
+
+    assert [i.source.name for i in journal.unfinished()] == ["a.txt"]
+
+
+def test_lines_that_are_not_records_are_skipped_among_intents(tmp_path):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    journal.intend([_intent(tmp_path, "a.txt")])
+    with journal.path.open("a", encoding="utf-8") as handle:
+        handle.write('["intent"]\n"intent"\n12\n{"v": 2, "op": "intent"}\n')
+
+    assert [i.source.name for i in journal.unfinished()] == ["a.txt"]
+
+
+def test_a_compaction_drops_a_run_whose_intents_were_all_completed_and_undone(
+    tmp_path, monkeypatch
+):
+    journal = _journal(tmp_path)
+    aged_file(tmp_path, "a.txt")
+    intent = _intent(tmp_path, "a.txt", run="done")
+    journal.intend([intent])
+    entry = Entry("done", 0, "move", intent.source, intent.destination)
+    journal.record(entry)
+    journal.settle(entry, "restored")
+    journal.record(Entry("newer", 0, "move", tmp_path / "x", tmp_path / "Documents" / "x"))
+    monkeypatch.setattr(journal_module, "MAX_BYTES", 0)
+    monkeypatch.setattr(journal_module, "KEEP_RUNS", 1)
+
+    journal.compact()
+
+    runs = {json.loads(line)["run"] for line in state.read_lines(journal.path)}
+    assert runs == {"newer"}
+
+
+def test_a_plan_records_where_the_file_goes_and_what_it_was(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "x")
+    folder = tmp_path / "Documents"
+
+    plan = filesystem.plan_move(source, folder, root=tmp_path, rename_to="b.txt")
+
+    assert (plan.source, plan.destination, plan.op) == (source, folder / "b.txt", "move")
+    assert (plan.folder, plan.name, plan.source_ident) == (folder, "b.txt", identity(source))
+
+
+def test_a_duplicate_plan_records_the_kept_copy_and_what_the_source_was(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    kept = aged_file(tmp_path / "Documents", "a.txt", "same")
+
+    plan = filesystem.plan_move(source, kept.parent, root=tmp_path, dedupe=True)
+
+    assert (plan.destination, plan.op) == (kept, "dedupe")
+    assert (plan.folder, plan.name, plan.source_ident) == (kept.parent, "a.txt", identity(source))
+
+
+def test_a_plan_does_not_dedupe_unless_asked(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    kept = aged_file(tmp_path / "Documents", "a.txt", "same")
+
+    plan = filesystem.plan_move(source, kept.parent, root=tmp_path)
+
+    assert plan.op == "move"
+    assert plan.destination == kept.parent / "a (1).txt"
+
+
+def test_a_name_race_keeps_the_new_name_and_the_dedupe_choice(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    folder = tmp_path / "Documents"
+    plan = filesystem.plan_move(source, folder, root=tmp_path, dedupe=True, rename_to="b.txt")
+    (folder / "b.txt").write_text("same")  # an identical file took the name since the plan
+    announced: list[filesystem.PlannedMove] = []
+
+    moved = filesystem.move_into(
+        source, folder, root=tmp_path, dedupe=True, plan=plan, announce=announced.append
+    )
+
+    assert moved.op == "dedupe"
+    assert [(p.op, p.destination.name) for p in announced] == [("dedupe", "b.txt")]
+    assert not source.exists()
+
+
+def test_a_name_race_without_dedupe_keeps_both_files(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    folder = tmp_path / "Documents"
+    plan = filesystem.plan_move(source, folder, root=tmp_path, rename_to="b.txt")
+    (folder / "b.txt").write_text("same")
+
+    moved = filesystem.move_into(source, folder, root=tmp_path, plan=plan)
+
+    assert moved.op == "move"
+    assert moved.destination == folder / "b (1).txt"
+    assert (folder / "b.txt").exists()
+
+
+def test_a_kept_copy_that_changed_size_is_replanned_as_a_move(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    kept = aged_file(tmp_path / "Documents", "a.txt", "same")
+    plan = filesystem.plan_move(source, kept.parent, root=tmp_path, dedupe=True)
+    kept.write_text("another length altogether")
+    announced: list[filesystem.PlannedMove] = []
+
+    moved = filesystem.move_into(
+        source, kept.parent, root=tmp_path, dedupe=True, plan=plan, announce=announced.append
+    )
+
+    assert moved.op == "move"
+    assert moved.destination == kept.parent / "a (1).txt"
+    assert [p.op for p in announced] == ["move"]
+    assert kept.read_text() == "another length altogether"
+
+
+def test_a_kept_copy_that_vanished_is_replanned_as_a_move(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    kept = aged_file(tmp_path / "Documents", "a.txt", "same")
+    plan = filesystem.plan_move(source, kept.parent, root=tmp_path, dedupe=True)
+    kept.unlink()
+
+    moved = filesystem.move_into(
+        source, kept.parent, root=tmp_path, dedupe=True, plan=plan, announce=lambda _p: None
+    )
+
+    assert moved.op == "move"
+    assert (kept.parent / "a.txt").read_text() == "same"
+    assert not source.exists()
