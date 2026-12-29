@@ -167,7 +167,12 @@ only_mutate = [
     "src/cubby/app/recovery.py",
 ]
 # The end-to-end journey runs cubby in a child process, outside the mutants.
-pytest_add_cli_args = ["--deselect", "tests/test_agent_journey.py"]
+# The source never silencing mypy is checked by the normal suite: mutmut's generated
+# trampolines carry `# type: ignore` comments, which that test would count.
+pytest_add_cli_args = [
+    "--deselect", "tests/test_agent_journey.py",
+    "--deselect", "tests/test_output_escaping.py::test_src_never_silences_mypy",
+]
 # Tests of the shell scripts run them from the checkout next to the tests, and
 # the JSON contract tests read the published schemas, the benchmark tests run the scripts.
 also_copy = ["uninstall.sh", "scripts", "docs/schemas", "benchmarks"]
