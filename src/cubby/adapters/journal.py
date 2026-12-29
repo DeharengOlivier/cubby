@@ -22,7 +22,9 @@ Format (version 2), one JSON object per line, appended as each move happens::
   move. A crash between the move and its ``move`` line leaves an intent with
   no completion: ``cubby.app.recovery`` looks at the filesystem, at the start
   of the next pass and of every undo, and writes the completion or the
-  ``void``. ``id`` of an intent is the source's identity before the move.
+  ``void``. ``id`` of an intent is the source's identity before the move; ``dir`` (optional,
+  absent when unknown) says whether the source is a folder. Readers that do not
+  know ``dir`` ignore it, as they ignore the whole intent.
 - Readers of 0.3 and 0.4 skip an op they do not know, so they read a journal
   with intents as one without: the moves they see are the completions. They
   cannot recover an unfinished intent; the next 0.5 run or undo does.
@@ -110,6 +112,9 @@ class Intent:
     # The source's identity before the move: a rename keeps it, so recovery
     # recognises the file at the destination by it. None when it could not be read.
     ident: Identity | None = None
+    # Whether the source is a folder (True) or not (False); None when unknown
+    # (an intent written before 0.5.2, or a source that could not be read).
+    is_dir: bool | None = None
 
 
 @dataclass
@@ -183,6 +188,7 @@ class Journal:
                         "to": str(i.destination),
                         "kind": i.op,
                         **({"id": list(i.ident)} if i.ident else {}),
+                        **({"dir": i.is_dir} if i.is_dir is not None else {}),
                     }
                 )
                 for i in intents
@@ -310,9 +316,9 @@ class Journal:
             # waiting for a resolution: a journal without intents is not parsed at all.
             if not waiting and '"intent"' not in line:
                 continue
-            for run, seq, op, source, destination, ident, kind in _records(line):
+            for run, seq, op, source, destination, ident, kind, is_dir in _records(line):
                 if op == "intent":
-                    intent = Intent(run, seq, kind, Path(source), Path(destination), ident)
+                    intent = Intent(run, seq, kind, Path(source), Path(destination), ident, is_dir)
                     waiting[run, seq] = intent
                 else:
                     waiting.pop((run, seq), None)
@@ -526,11 +532,14 @@ def _fields(line: str) -> Iterator[_Fields]:
         return
 
 
-def _records(line: str) -> Iterator[tuple[str, int, str, str, str, Identity | None, MoveOp]]:
+def _records(
+    line: str,
+) -> Iterator[tuple[str, int, str, str, str, Identity | None, MoveOp, bool | None]]:
     """What :meth:`Journal.unfinished` reads of a line.
 
-    ``(run, seq, op, source, destination, ident, kind)``: an ``intent`` with its
-    paths, identity and kind, or ``void``, ``move``, ``dedupe``, ``restored`` or
+    ``(run, seq, op, source, destination, ident, kind, is_dir)``: an ``intent``
+    with its paths, identity, kind and whether the source was a folder (None when
+    not recorded), or ``void``, ``move``, ``dedupe``, ``restored`` or
     ``gone`` (what resolves an intent) with the paths left empty. Anything
     malformed yields nothing, as in :func:`_fields`.
     """
@@ -553,13 +562,19 @@ def _records(line: str) -> Iterator[tuple[str, int, str, str, str, Identity | No
                     _path(record["to"]),
                     _identity(record.get("id")),
                     kind,
+                    _is_dir(record.get("dir")),
                 )
         elif op == "void":
-            yield str(record["run"]), _seq(record["seq"]), "void", "", "", None, "move"
+            yield str(record["run"]), _seq(record["seq"]), "void", "", "", None, "move", None
     except (KeyError, TypeError, ValueError):
         return
     for run_id, seq, resolved, *_ in _fields(line):
-        yield run_id, seq, resolved, "", "", None, "move"
+        yield run_id, seq, resolved, "", "", None, "move", None
+
+
+def _is_dir(value: object) -> bool | None:
+    """The recorded kind of an intent's source, or None when absent or not a boolean."""
+    return value if isinstance(value, bool) else None
 
 
 def _identity(value: object) -> Identity | None:

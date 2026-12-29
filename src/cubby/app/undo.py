@@ -68,7 +68,8 @@ def _finish_interrupted_undo(entry: Entry) -> Path | None:
     places the copy, then deletes the filed one; it is not journaled, so nothing
     but this look at the files can tell. That name is the original, or, when the
     original was taken, the first free numbered one (``a (1).txt``): each name an
-    undo would try is looked at, in order, up to the first that is free. A partial
+    undo would try is looked at, in order, up to the first numbered one that is free
+    (the original itself may be free: it was freed after the cut). A partial
     is always removed (the filed copy is whole). A mark stays only while a file
     placed by that undo can be vouched for: when the file at its name holds, byte
     for byte, everything of the filed copy, the filed copy is deleted and the undo
@@ -90,7 +91,10 @@ def _finish_interrupted_undo(entry: Entry) -> Path | None:
         discard_partial(marker)
         if finished:
             return candidate
-        if not _still_there(candidate):
+        # The original name may have been freed since the undo was cut under a
+        # numbered one: look past it. A free numbered name ends the scan (an
+        # undo would have filed there, so nothing earlier can be beyond it).
+        if candidate != original and not _still_there(candidate):
             return None
     return None  # unreachable: the sequence ends at a free name
 

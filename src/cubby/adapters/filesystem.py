@@ -663,6 +663,15 @@ class PlannedMove:
     folder: Path
     name: str
     source_ident: Identity | None  # of ``source`` before the move, for recovery
+    is_dir: bool | None = None  # whether ``source`` is a folder, for recovery
+
+
+def _is_folder(path: Path) -> bool | None:
+    """Whether ``path`` is a folder (a link is not), or None when it cannot be told."""
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return None
 
 
 def plan_move(
@@ -690,6 +699,7 @@ def plan_move(
     resolve_inside(root, category_dir)
     _make_folder(category_dir, root)
     ident = identity(path)
+    is_dir = _is_folder(path)
     if dedupe:
         same_name = duplicate_in(path, category_dir, target_name)
         if same_name is None:
@@ -697,10 +707,10 @@ def plan_move(
             if pending is not None and files_identical(path, pending):
                 same_name = category_dir / target_name
         if same_name is not None:
-            return PlannedMove(path, same_name, "dedupe", category_dir, target_name, ident)
+            return PlannedMove(path, same_name, "dedupe", category_dir, target_name, ident, is_dir)
     destination = unique_destination(category_dir, target_name, taken)
     taken[destination] = path
-    return PlannedMove(path, destination, "move", category_dir, target_name, ident)
+    return PlannedMove(path, destination, "move", category_dir, target_name, ident, is_dir)
 
 
 def execute_move(

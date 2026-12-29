@@ -233,7 +233,7 @@ def _copy_vouched_for(intent: Intent, *, source_there: bool) -> bool:
         and not source_there
         and _lexists(marker_path(intent.destination))
         and _lexists(intent.destination)
-        and _looks_like_the_copy(intent.destination, intent.ident)
+        and _looks_like_the_copy(intent.destination, intent.ident, intent.is_dir)
     )
 
 
@@ -241,20 +241,26 @@ def _copy_vouched_for(intent: Intent, *, source_there: bool) -> bool:
 _TIME_STEP_NS = 2_000_000_000
 
 
-def _looks_like_the_copy(destination: Path, ident: Identity) -> bool:
+def _looks_like_the_copy(destination: Path, ident: Identity, planned_dir: bool | None) -> bool:
     """Whether what stands at ``destination`` still fits the file or folder the move planned.
 
     A stale mark (the crash came between the mark and the placement) must not
     vouch for something another program put at the name once the source was
     gone. A copy keeps its source's size and time (``copy2``), so a file or link
     is matched on both; a folder can only be told from a non-folder, as its
-    identity records a file near its top, not the folder itself.
+    identity records a file near its top, not the folder itself. When the intent
+    recorded what was planned (``planned_dir``), a folder is vouched for only
+    where a folder was planned and a file only where a file was; an intent that
+    did not record it (written before 0.5.2) keeps the looser test.
 
     Raises:
         OSError: The destination cannot be examined.
     """
     info = destination.lstat()
-    if stat.S_ISDIR(info.st_mode):
+    is_dir = stat.S_ISDIR(info.st_mode)
+    if planned_dir is not None and is_dir != planned_dir:
+        return False
+    if is_dir:
         return True
     return info.st_size == ident[2] and abs(info.st_mtime_ns - ident[3]) < _TIME_STEP_NS
 
