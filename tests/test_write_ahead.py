@@ -972,3 +972,72 @@ def test_the_identity_journaled_is_the_one_read_right_before_the_group_moves(tmp
     assert len(seen) == 1
     announced, on_disk = seen[0]
     assert announced == on_disk
+
+
+def test_a_duplicate_is_not_deleted_when_the_kept_copy_was_replaced_by_one_of_equal_size(
+    tmp_path,
+):
+    # M2 (a): same size, other bytes, between the plan and the deletion.
+    source = aged_file(tmp_path, "a.txt", "AAAA")
+    folder = tmp_path / "Documents"
+    kept = aged_file(folder, "a.txt", "AAAA")
+    plan = filesystem.plan_move(source, folder, root=tmp_path, dedupe=True)
+    assert plan.op == "dedupe"
+    kept.write_text("BBBB")  # replaced by a different file of the same size
+
+    moved = filesystem.move_into(source, folder, root=tmp_path, dedupe=True, plan=plan)
+
+    assert moved.op == "move"
+    assert sorted(p.read_text() for p in folder.iterdir()) == ["AAAA", "BBBB"]
+    assert not source.exists()
+
+
+def test_a_duplicate_planned_against_a_reserved_name_survives_a_replan_of_the_first(tmp_path):
+    # M2 (b): a and b are the same bytes; b is planned as a duplicate of a's reserved
+    # name. A foreign file of the same size takes that name first, so a is replanned
+    # elsewhere: b must not be deleted against the foreign file.
+    root = tmp_path / "in"
+    a = aged_file(root, "a.txt", "AAAA")
+    b = aged_file(root, "b.txt", "AAAA")
+    folder = root / "D"
+    reserved: dict[Path, Path] = {}
+    plan_a = filesystem.plan_move(
+        a, folder, root=root, dedupe=True, rename_to="x.txt", reserved=reserved
+    )
+    plan_b = filesystem.plan_move(
+        b, folder, root=root, dedupe=True, rename_to="x.txt", reserved=reserved
+    )
+    assert (plan_a.op, plan_b.op) == ("move", "dedupe")
+    (folder / "x.txt").write_text("ZZZZ")  # a foreign file, same size, takes the name
+
+    filesystem.move_into(a, folder, root=root, dedupe=True, rename_to="x.txt", plan=plan_a)
+    filesystem.move_into(b, folder, root=root, dedupe=True, rename_to="x.txt", plan=plan_b)
+
+    assert not a.exists()
+    assert not b.exists()
+    contents = sorted(p.read_text() for p in folder.iterdir())
+    assert contents == ["AAAA", "AAAA", "ZZZZ"]  # nothing lost
+
+
+def test_a_true_duplicate_is_still_deleted(tmp_path):
+    source = aged_file(tmp_path, "a.txt", "same")
+    folder = tmp_path / "Documents"
+    aged_file(folder, "a.txt", "same")
+
+    moved = filesystem.move_into(source, folder, root=tmp_path, dedupe=True)
+
+    assert moved.op == "dedupe"
+    assert not source.exists()
+
+
+def test_a_dedupe_whose_destination_is_not_the_kept_copy_is_not_recorded(tmp_path):
+    # I1: the source is gone and something stands at the name, but it is not a
+    # file of the size the duplicate had: the user removed the source by hand.
+    journal = _journal(tmp_path)
+    kept = aged_file(tmp_path / "Documents", "a.txt", "a much longer unrelated file")
+    source = aged_file(tmp_path, "a.txt", "same")
+    journal.intend([Intent("r1", 0, "dedupe", source, kept, identity(source))])
+    source.unlink()
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert journal.runs() == []

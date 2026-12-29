@@ -537,15 +537,16 @@ def execute_move(
 
 
 def _still_a_duplicate(plan: PlannedMove) -> bool:
-    """Whether the copy a duplicate was planned against is still there, of the same size.
+    """Whether the source and the copy it was planned against still hold the same bytes.
 
-    The bytes were compared when the move was planned; this is the cheap check
-    that nothing replaced the kept copy since.
+    The bytes were compared when the move was planned, but the deletion can come
+    a whole group later, and the kept copy may have been replaced meanwhile (by a
+    file of the same size, or because the file planned just before it took
+    another name). The source is the only copy left once it is deleted, so the
+    bytes are compared again, right before. Cost: both files are read once more,
+    for duplicates only.
     """
-    try:
-        return plan.destination.stat().st_size == plan.source.stat().st_size
-    except OSError:
-        return False
+    return files_identical(plan.source, plan.destination)
 
 
 def _ignore_plan(_: PlannedMove) -> None:
