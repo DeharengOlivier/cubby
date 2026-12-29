@@ -24,7 +24,18 @@ All notable changes to this project are documented here. The format is based on
   twice as many lines per move, up to 64 files are planned in memory at once
   (they were one), and `cubby history` shows a crashed run only once it has
   been recovered (`cubby undo` finds it at once). A move across disks cut in
-  the middle of a folder copy is not recovered.
+  the middle of the copy (a file or a folder) is not recovered: the partial
+  copy stays under its real name, see the runbook. A file written to between
+  its plan and its move is still recovered (identity read again at the flush,
+  inode matched in recovery). To roll back to 0.4, run `cubby undo` under 0.5
+  first (runbook, "From 0.5 to 0.4").
+- A duplicate is deleted only after its bytes are compared with the kept copy
+  again right before the deletion (it was a size check, a group after the
+  comparison): a kept copy replaced by a same-size file, or a name taken by a
+  foreign file before an earlier file of the group was replanned, no longer
+  costs the only copy. Costs one more read of both files, for duplicates only.
+  Recovery of a dedupe checks that a file of the duplicate's size stands at the
+  kept name. Journal appends end an unterminated last line first.
 - `cubby run` no longer re-reads a large undo journal every time. Compaction
   remembered the journal's size after its last attempt only in memory, so each
   `cubby run` (a new process) started from zero and, past 5 MB, parsed every
