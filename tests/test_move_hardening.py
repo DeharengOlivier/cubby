@@ -20,7 +20,7 @@ import pytest
 from cubby.adapters import filesystem
 from cubby.adapters.filesystem import identity, marker_path, move_no_clobber, partial_path
 from cubby.adapters.journal import Entry, Intent, Journal
-from cubby.app.recovery import recover
+from cubby.app.recovery import held_by, recover
 from cubby.app.undo import undo_run
 from tests.helpers import aged_file
 
@@ -667,3 +667,237 @@ def test_a_failing_cleanup_does_not_mask_the_error_nor_skip_the_mark(tmp_path, m
     assert any("cannot remove the partial" in note for note in raised.value.__notes__)
     assert not marker_path(destination).exists()
     assert source.read_text() == "payload"
+
+
+# --- mutation round 14: survivors that were real gaps -------------------------
+
+
+def test_a_folder_is_held_only_by_a_real_folder(tmp_path):
+    source = tmp_path / "empty"
+    source.mkdir()
+    a_file = tmp_path / "file"
+    a_file.write_text("x")
+    target = tmp_path / "target"
+    target.mkdir()
+    a_link = tmp_path / "link"
+    a_link.symlink_to(target)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    a_folder = tmp_path / "folder"
+    a_folder.mkdir()
+
+    assert not held_by(source, a_file)
+    assert not held_by(source, a_link)  # a link to a folder is not the folder
+    assert not held_by(fifo, a_folder)  # a special file is never held
+    assert held_by(source, a_folder)
+
+
+def _crashed_file_move(tmp_path: Path, mtime_shift_ns: int) -> tuple[Journal, Path]:
+    """A finished copying file move, cut before the mark was removed; the copy's time is shifted."""
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    journal.intend([_planned(source, destination)])
+    shutil.copy2(source, destination)
+    info = destination.stat()
+    os.utime(destination, ns=(info.st_atime_ns, info.st_mtime_ns + mtime_shift_ns))
+    marker_path(destination).touch()
+    source.unlink()
+    return journal, destination
+
+
+def test_a_copy_whose_time_is_a_second_off_is_still_the_copy(tmp_path):
+    journal, destination = _crashed_file_move(tmp_path, 1_000_000_000)  # FAT keeps 2 s steps
+
+    assert recover(journal, full=True).moved == 1
+    assert destination.read_text() == "payload"
+
+
+def test_a_file_two_seconds_off_the_planned_time_is_not_the_copy(tmp_path):
+    journal, destination = _crashed_file_move(tmp_path, 2_000_000_000)
+
+    result = recover(journal, full=True)
+
+    assert (result.moved, result.withdrawn) == (0, 1)
+    assert destination.read_text() == "payload"
+
+
+def test_a_source_that_is_not_the_planned_file_is_never_deleted_to_finish_a_move(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    journal.intend([_planned(source, destination)])
+    shutil.copy2(source, destination)
+    marker_path(destination).touch()
+    other = aged_file(tmp_path / "elsewhere", "b.txt", "payload", age=500)
+    other.replace(source)  # a different file (other inode and time), same bytes
+
+    result = recover(journal, full=True)
+
+    assert (result.moved, result.withdrawn) == (0, 1)
+    assert source.read_text() == "payload"
+
+
+def test_undo_of_a_dedupe_never_deletes_the_kept_copy(tmp_path):
+    journal = _journal(tmp_path)
+    kept = tmp_path / "Documents" / "a.txt"
+    kept.parent.mkdir()
+    kept.write_text("payload")
+    source = tmp_path / "Downloads" / "a.txt"
+    source.parent.mkdir()
+    entry = Entry("r1", 0, "dedupe", source, kept, identity(kept))
+    journal.intend([Intent("r1", 0, "dedupe", source, kept, identity(kept))])
+    journal.record(entry)
+    shutil.copy2(kept, source)  # a user's file at the name, same bytes, a stale mark beside it
+    marker_path(source).touch()
+
+    assert undo_run(journal).restored == 1
+
+    assert kept.read_text() == "payload"
+    assert source.with_name("a (1).txt").read_text() == "payload"
+
+
+def test_an_undo_cut_under_the_second_numbered_name_is_finished(tmp_path):
+    journal, source, destination = _pending(tmp_path, "a.txt")
+    source.write_text("one")
+    source.with_name("a (1).txt").write_text("two")
+    placed = source.with_name("a (2).txt")
+    shutil.copy2(destination, placed)
+    marker_path(placed).touch()
+
+    assert undo_run(journal).restored == 1
+
+    assert _listing(source.parent) == ["a (1).txt", "a (2).txt", "a.txt"]
+    assert not destination.exists()
+
+
+def test_a_special_file_is_moved_as_it_is(tmp_path):
+    source = tmp_path / "in" / "pipe"
+    source.parent.mkdir()
+    os.mkfifo(source)
+    destination = tmp_path / "Documents" / "pipe"
+    destination.parent.mkdir()
+
+    filesystem._move_by_copy_or_rename(source, destination)
+
+    assert stat.S_ISFIFO(destination.lstat().st_mode)
+    assert not source.exists()
+
+
+def test_a_link_is_copied_as_a_link(tmp_path):
+    target = tmp_path / "target.txt"
+    target.write_text("x")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    copy = tmp_path / "copy"
+
+    filesystem._copy_and_sync(str(link), str(copy))
+
+    assert copy.is_symlink()
+
+
+def test_a_name_taken_where_links_are_unsupported_is_reported_precisely(tmp_path, monkeypatch):
+    partial = tmp_path / "partial"
+    partial.write_text("x")
+    destination = tmp_path / "a.txt"
+    destination.write_text("other")
+
+    def no_link(*_args, **_kwargs):
+        raise OSError(errno.ENOSYS, "not supported here")
+
+    monkeypatch.setattr("os.link", no_link)
+
+    with pytest.raises(FileExistsError) as raised:
+        filesystem._link_into_place(partial, destination)
+
+    assert raised.value.errno == errno.EEXIST
+    assert raised.value.strerror == "destination exists"
+    assert raised.value.filename == str(destination)
+
+
+def test_a_partial_that_cannot_be_unlinked_after_the_link_says_what_stays(tmp_path, monkeypatch):
+    partial = tmp_path / "partial"
+    partial.write_text("x")
+    destination = tmp_path / "a.txt"
+    real_unlink = Path.unlink
+
+    def stuck(self, *args, **kwargs):
+        if self in (partial, destination):
+            raise OSError(errno.EIO, f"stuck {self.name}")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", stuck)
+
+    with pytest.raises(OSError, match="stuck partial") as raised:
+        filesystem._link_into_place(partial, destination)
+
+    assert any("a.txt could not be removed either" in n for n in raised.value.__notes__)
+
+
+def test_a_source_that_cannot_be_deleted_and_a_copy_that_cannot_be_removed_are_both_said(
+    tmp_path, monkeypatch
+):
+    source = aged_file(tmp_path / "in", "a.txt", "payload")
+    destination = tmp_path / "Documents" / "a.txt"
+    destination.parent.mkdir()
+    real_unlink = Path.unlink
+
+    def stuck(self, *args, **kwargs):
+        if self in (source, destination):
+            raise OSError(errno.EIO, f"stuck {self.name}")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", stuck)
+
+    with pytest.raises(OSError, match=r"stuck a\.txt") as raised:
+        filesystem._copy_move_file(source, destination)
+
+    assert any("could not be removed either" in n for n in raised.value.__notes__)
+
+
+def test_a_folder_copied_across_disks_keeps_its_links_as_links(tmp_path, other_disk):
+    source = _album(tmp_path / "in" / "album")
+    (source / "link").symlink_to("one.txt")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+
+    filesystem._move_folder(source, destination)
+
+    assert (destination / "link").is_symlink()
+    assert not source.exists()
+
+
+def test_a_failed_folder_copy_whose_cleanup_fails_too_says_so(tmp_path, monkeypatch, other_disk):
+    source = _album(tmp_path / "in" / "album")
+    destination = tmp_path / "Music" / "album"
+    destination.parent.mkdir()
+
+    real_discard = filesystem.discard_partial
+
+    def broken_copy(_source, partial, **_kwargs):
+        Path(partial).mkdir()
+        raise PermissionError(errno.EACCES, "the original error")
+
+    def stuck(path):
+        if path.exists():
+            raise OSError(errno.EIO, "cannot remove it")
+        return real_discard(path)
+
+    monkeypatch.setattr("shutil.copytree", broken_copy)
+    monkeypatch.setattr(filesystem, "discard_partial", stuck)
+
+    with pytest.raises(PermissionError) as raised:
+        filesystem._move_folder(source, destination)
+
+    assert any("could not be removed either" in note for note in raised.value.__notes__)
+
+
+def test_a_dedupe_plan_knows_it_moves_no_folder(tmp_path):
+    kept = aged_file(tmp_path / "Documents", "a.txt", "payload")
+    duplicate = aged_file(tmp_path / "in", "a.txt", "payload")
+
+    plan = filesystem.plan_move(duplicate, kept.parent, root=tmp_path, dedupe=True)
+
+    assert (plan.op, plan.is_dir) == ("dedupe", False)
