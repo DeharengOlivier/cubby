@@ -24,7 +24,7 @@ like `FAIL` for a P0), `N/A` (with the reason the surface does not exist).
 | Internet exposure and inbound interfaces | none; the CLI, the config file and the files arriving in the folder |
 | Outbound integrations and processors | none (the test suite runs with sockets disabled) |
 | Side effects with external consequences | moving, renaming and (opt-in) deleting byte-identical duplicates of the user's files; desktop notifications |
-| Persistent stores | state folder: `journal.jsonl`, `runs.jsonl`, `heartbeat.json`, `paused.json`, `cubby.lock`, log |
+| Persistent stores | state folder: `journal.jsonl` (and its `.compacted` hint), `runs.jsonl`, `heartbeat.json`, `paused.json`, `cubby.lock`, log |
 | Deployment model | `pipx`/venv install from a release tag; launchd (macOS) or systemd `--user` (Linux) agent |
 | Owners | product, engineering and security: the maintainer (Olivier Dehareng); security reports via GitHub private advisories (`SECURITY.md`) |
 | Check commands | `make check` (ruff format, ruff, mypy strict, import-linter, pytest with coverage), `make audit`, `make mutation` |
