@@ -33,6 +33,8 @@ populate it, rather than reaching into the filesystem from the domain.
 - **Pull request titles** use the same prefix, with an optional scope:
   `fix(journal): close the window`. The `PR title` workflow checks it
   (`scripts/pr_title_check.py`) and runs again when you rename the pull request.
+  It is advisory: it is not a required check, and it runs the script from the
+  pull request's own branch, so it guides authors and does not gate merges.
 - **Pull request size**: aim for about 400 changed non-test lines at most, one
   concern per pull request. A larger change is split into steps that each pass
   the checks, or the description says why it cannot be.
@@ -64,7 +66,7 @@ populate it, rather than reaching into the filesystem from the domain.
    `src/cubby/__init__.py`, move the `Unreleased` changelog entries under the new
    version, add its row to the release log of `docs/READINESS.md` (the lint job
    runs `scripts/readiness_check.py` and fails without it), and merge through a
-   pull request.
+   pull request titled `chore: release X.Y.Z`.
 2. Tag the merge commit on `main` and push the tag:
    `git tag -a vX.Y.Z -m "cubby X.Y.Z" && git push origin vX.Y.Z`.
 3. The Release workflow checks the tag against the package version, runs the
