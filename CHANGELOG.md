@@ -63,6 +63,16 @@ All notable changes to this project are documented here. The format is based on
   only: the installed cubby is unchanged.
 
 ### Security
+- Locked dependencies upgraded to clear every advisory reported by
+  `pip-audit` (the "Dependency and code scanning" CI job): certifi
+  2026.7.22 to 2026.10.18 (PYSEC-2026-4320), msgpack 1.2.2 to 1.2.3
+  (CVE-2026-114613), filelock 4.0.4 to 4.3.0 (41 advisories, CVE-2026-112907
+  to CVE-2026-144405), pypdf 6.19.0 to 7.2.0 (19 advisories, CVE-2026-113786
+  to CVE-2026-150312; CVE-2026-150312 is fixed only in 7.2.0), and
+  virtualenv 21.13.0 to 21.14.13 (16 advisories, PYSEC-2026-4372 to PYSEC-2026-4387, and
+  PYSEC-2026-4402). pypdf 7 is a major version; cubby only calls
+  `PdfReader`, `pages` and `extract_text`, which it keeps, and the
+  `pypdf>=4` bound already allowed it.
 - `cubby init`, `pause`, `resume` and the "cannot write the log" warning
   escape the paths and error texts they print, as every other message does;
   they printed them raw, so a control character in a config or state path
