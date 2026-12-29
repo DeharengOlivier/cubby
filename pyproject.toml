@@ -174,5 +174,5 @@ pytest_add_cli_args = [
     "--deselect", "tests/test_output_escaping.py::test_src_never_silences_mypy",
 ]
 # Tests of the shell scripts run them from the checkout next to the tests, and
-# the JSON contract tests read the published schemas, the benchmark tests run the scripts.
-also_copy = ["uninstall.sh", "scripts", "docs/schemas", "benchmarks"]
+# the JSON contract tests read the published schemas, the benchmark tests run the scripts, the review-record tests read the workflow.
+also_copy = ["uninstall.sh", "scripts", "docs/schemas", "benchmarks", ".github/workflows"]
