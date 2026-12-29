@@ -898,3 +898,77 @@ def test_append_line_ends_a_torn_tail_and_leaves_a_clean_one_alone(tmp_path):
     path.write_text("torn", encoding="utf-8")
     state.append_line(path, "three")
     assert path.read_text() == "torn\nthree\n"
+
+
+def test_a_file_modified_after_its_plan_is_still_recovered_when_renamed(tmp_path):
+    # M1: the identity taken at plan time no longer matches (size and time
+    # changed), but the rename kept the inode: the file is the one the intent names.
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "before")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    with source.open("a", encoding="utf-8") as handle:
+        handle.write(" and more")  # a download finishing, an editor save
+    (tmp_path / "Documents").mkdir()
+    source.rename(intent.destination)  # the crash came right after the rename
+
+    assert recover(journal, full=True).moved == 1
+    assert undo_run(journal).restored == 1
+    assert source.read_text() == "before and more"
+
+
+def test_a_modified_file_whose_move_was_cut_between_link_and_unlink_is_finished(tmp_path):
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "before")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    source.write_text("changed after the plan")
+    (tmp_path / "Documents").mkdir()
+    os.link(source, intent.destination)
+
+    assert recover(journal, full=True).moved == 1
+    assert not source.exists()
+
+
+def test_a_new_file_reusing_the_name_is_not_taken_for_a_modified_one(tmp_path):
+    # The inode criterion must not turn any file at the destination into "ours".
+    journal = _journal(tmp_path)
+    source = aged_file(tmp_path, "a.txt", "before")
+    intent = _intent(tmp_path, "a.txt")
+    journal.intend([intent])
+    source.write_text("changed")
+    (tmp_path / "Documents").mkdir()
+    intent.destination.write_text("a stranger")  # another inode, source still there
+
+    assert recover(journal, full=True).withdrawn == 1
+    assert source.read_text() == "changed"
+
+
+def test_the_identity_journaled_is_the_one_read_right_before_the_group_moves(tmp_path, monkeypatch):
+    # M1: a file touched while the group was classified is announced as it is
+    # when the group is flushed, not as it was when its plan was made.
+    source = aged_file(tmp_path / "in", "a.txt", "before")
+    journal = _journal(tmp_path)
+    real_plan = sorter_module.plan_move
+
+    def plan_then_touch(*args, **kwargs):
+        plan = real_plan(*args, **kwargs)
+        with source.open("a", encoding="utf-8") as handle:
+            handle.write(" more")  # modified after the plan, before the flush
+        return plan
+
+    monkeypatch.setattr(sorter_module, "plan_move", plan_then_touch)
+    seen: list[tuple[object, object]] = []
+    real_intend = Journal.intend
+
+    def spy(self, intents):
+        seen.extend((i.ident, identity(i.source)) for i in intents)
+        real_intend(self, intents)
+
+    monkeypatch.setattr(Journal, "intend", spy)
+
+    Sorter(config_for(tmp_path / "in"), journal=journal).sort_once(apply=True)
+
+    assert len(seen) == 1
+    announced, on_disk = seen[0]
+    assert announced == on_disk

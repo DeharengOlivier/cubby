@@ -57,12 +57,32 @@ def _lexists(path: Path) -> bool:
     return True
 
 
-def _arrived(intent: Intent, *, source_gone: bool) -> bool:
+def _arrived(intent: Intent, *, source_gone: bool, two_names: bool) -> bool:
     """Whether the file the intent names is at its destination.
 
     The identity recorded before the move is the file's own: a rename or a hard
-    link keeps it. A copying move (another disk) cannot keep the inode, so when
-    the source is gone, the same size and time are taken as the same file.
+    link keeps it. Three tests, from the strongest:
+
+    1. Inode, size and time all match: the file is untouched since it was
+       planned.
+    2. The inode matches, the size or time do not, and the source name is gone
+       (a rename) or leads to the same file (a link not yet unlinked). The
+       file was written to between its plan and its move (a download finishing,
+       an editor saving), which is common and must not make it unrecoverable.
+       The inode alone is enough here: the destination name was free when it
+       was planned and was announced before anything moved, the source name no
+       longer holds the file, and for another file to carry the same inode
+       there, the source would have to be deleted and its inode number reused by
+       a new file created at exactly that destination name, in the seconds of
+       a crash window. The device number is left out, as in
+       :func:`same_file`. While the source still stands as a different file
+       from the destination, a modified file is never taken as moved.
+    3. A copying move (another disk) cannot keep the inode: with the source
+       gone, the same size and time are taken as the same file.
+
+    The identity is read again when the group is flushed (see the sorter), so
+    only a change between that read and the rename can reach test 2 or fail.
+    An intent with no readable identity is never taken as moved.
 
     Raises:
         OSError: The destination cannot be examined.
@@ -72,17 +92,21 @@ def _arrived(intent: Intent, *, source_gone: bool) -> bool:
     if same_file(intent.destination, intent.ident):
         return True
     info = intent.destination.lstat()
-    return (
-        source_gone
-        and stat.S_ISREG(info.st_mode)
-        and (info.st_size, info.st_mtime_ns) == intent.ident[2:]
-    )
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    if info.st_ino == intent.ident[1] and (source_gone or two_names):
+        return True
+    return source_gone and (info.st_size, info.st_mtime_ns) == intent.ident[2:]
 
 
 def _two_names(source: Path, destination: Path) -> bool:
     """Whether both names lead to one file (a link made, the old name not yet removed)."""
     old, new = source.lstat(), destination.lstat()
     return (old.st_dev, old.st_ino) == (new.st_dev, new.st_ino)
+
+
+def _joined(intent: Intent) -> bool:
+    return _two_names(intent.source, intent.destination)
 
 
 def _settle(journal: Journal, intent: Intent) -> bool:
@@ -96,8 +120,12 @@ def _settle(journal: Journal, intent: Intent) -> bool:
         if not source_there and _lexists(intent.destination):
             _complete(journal, intent)
             return True
-    elif _arrived(intent, source_gone=not source_there):
-        if source_there and _two_names(intent.source, intent.destination):
+    elif _arrived(
+        intent,
+        source_gone=not source_there,
+        two_names=source_there and _lexists(intent.destination) and _joined(intent),
+    ):
+        if source_there and _joined(intent):
             intent.source.unlink()  # finish the move the crash cut in two
         _complete(journal, intent)
         return True
