@@ -164,6 +164,26 @@ doing nothing. Compaction now waits until the journal has doubled since its last
 (`Journal.compact`, test `test_a_journal_that_cannot_shrink_is_not_reread_every_pass`); the
 idle pass at 60 000 files went from 6.89 s to 0.001 s, and at 200 000 from 11.9 s to 0.01 s.
 
+## Re-measured on 0.5.2
+
+The 0.3.0 table above is kept as the record it was. Re-run on 0.5.2 (`44d955b`) on the CI
+VM, 2026-12-29: `python benchmarks/bench_sort.py 1000 20000 --repeat 5` and
+`python benchmarks/bench_sort.py 200000 --repeat 3`, `nice -n 10`, Linux, 16 cores, Python
+3.12.3, load average 6 to 9 (the 0.3.0 runs had 17 to 20). Median / slowest.
+
+| Files | Plan | Apply | Apply CPU | CPU per file | Idle pass | Plan memory | Pass memory |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.03 / 0.03 s | 0.24 / 0.24 s | 0.15 / 0.15 s | 149 us | 0.00 / 0.00 s | 1 MB | 0 MB |
+| 20,000 | 0.64 / 0.65 s | 6.08 / 6.22 s | 3.53 / 3.72 s | 177 us | 0.00 / 0.00 s | 20 MB | 5 MB |
+| 200,000 | 7.64 / 7.73 s | 63.92 / 85.42 s | 37.16 / 50.88 s | 186 us | 0.00 / 0.00 s | 208 MB | 26 MB |
+
+CPU per file is about a quarter of the 0.3.0 figure (554 to 721 us). The machine, its load,
+the Python version and the code all differ from the 0.3.0 runs, and this run did not isolate
+which one matters, so the drop is a measurement of this machine and not a claimed speed-up.
+The memory of the agent's pass (26 MB at 200 000 files) matches the bound pinned by
+`tests/test_bounded_pass_memory.py`. The 400 000 file run and the latency percentiles were
+not repeated on 0.5.2; their sections keep their own dates.
+
 ## Latency percentiles
 
 The sections above give the median and the slowest of a handful of runs. This one measures

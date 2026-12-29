@@ -530,20 +530,24 @@ they name what you downloaded.
 
 ## Performance
 
-Sorting is linear in the number of files, journal included: 0.6 to 0.9 ms
-of CPU per file moved (on a busy machine), and nothing once the folder is sorted.
+Sorting is linear in the number of files, journal included: 0.15 to 0.19 ms
+of CPU per file moved (0.5.2, measured on the CI VM, 2026-12-29), and nothing once
+the folder is sorted.
 
 | Files | Apply, CPU | Idle pass | Memory of the agent's pass |
 | ---: | ---: | ---: | ---: |
-| 1 000 | 0.72 s (median) | 0.00 s | under 1 MB |
-| 20 000 | 11.08 s (median) | 0.00 s | 4 MB |
-| 200 000 | 124.57 s (median) | 0.01 s | 26 MB |
-| 400 000 | 337 s (one run) | 0.01 s | 54 MB |
+| 1 000 | 0.15 s (median) | 0.00 s | under 1 MB |
+| 20 000 | 3.53 s (median) | 0.00 s | 5 MB |
+| 200 000 | 37.16 s (median) | 0.00 s | 26 MB |
+| 400 000 | 337 s (one run, not repeated on 0.5.2) | 0.01 s | 54 MB |
 
-The CPU medians come from the 0.3.0 benchmark (the memory change since left
-CPU per file unchanged within noise), and the 400 000 row is one run of the
-current code. Measured, not estimated (method, limits and next steps in
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md)), and re-runnable on your own hardware:
+The first three rows are medians of 5, 5 and 3 runs of 0.5.2 (`44d955b`); the
+400 000 row is the earlier single run of the 0.4 code. The 0.3.0 table in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) shows 0.6 to 0.9 ms per file, measured
+on a machine with a load average of 17 to 20: the two machines and the code
+differ, so the drop is not attributed to a change. Measured, not estimated (method,
+limits and next steps in [docs/PERFORMANCE.md](docs/PERFORMANCE.md)), and
+re-runnable on your own hardware:
 
 ```bash
 python benchmarks/bench_sort.py
