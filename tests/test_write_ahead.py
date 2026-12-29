@@ -873,3 +873,28 @@ def test_a_kept_copy_that_vanished_is_replanned_as_a_move(tmp_path):
     assert moved.op == "move"
     assert (kept.parent / "a.txt").read_text() == "same"
     assert not source.exists()
+
+
+# --- review of the first version: M1, M2, L1, I1 ------------------------------
+
+
+def test_a_recovery_append_does_not_glue_onto_a_torn_last_line(tmp_path):
+    # L1: the journal's own appends end an unterminated tail first.
+    journal = _journal(tmp_path)
+    journal.path.parent.mkdir(parents=True, exist_ok=True)
+    journal.path.write_text('{"v": 2, "run": "r1", "seq": 0, "op": "mo', encoding="utf-8")
+
+    journal.void("r1", 7)
+
+    last = state.read_lines(journal.path)[-1]
+    assert json.loads(last)["op"] == "void"
+
+
+def test_append_line_ends_a_torn_tail_and_leaves_a_clean_one_alone(tmp_path):
+    path = tmp_path / "x.log"
+    state.append_line(path, "one")
+    state.append_line(path, "two")
+    assert path.read_text() == "one\ntwo\n"
+    path.write_text("torn", encoding="utf-8")
+    state.append_line(path, "three")
+    assert path.read_text() == "torn\nthree\n"
