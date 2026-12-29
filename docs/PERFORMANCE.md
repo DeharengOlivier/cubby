@@ -346,13 +346,13 @@ measurements do and do not say about why:
   higher than it, as a loaded host should give.
 - **The write-ahead cost is not visible in this table.** The pass and the move have no
   0.4.0 run on this VM either, and the idle pass moved from 0.84 to 1.05 ms at the median in
-  the opposite direction to the machine gain, which is the extra journal read for unfinished
-  intents (the clean mark keeps it to the lines written since the last pass). The cost of the
+  the opposite direction to the machine gain; the extra journal read for unfinished intents
+  is a plausible cause, not a measured one. The cost of the
   fsync per group (0.15 to 0.18 s per 1 000-file pass) is in the section "Write-ahead
   journal" below, measured on one machine with the benchmarks of the two versions side by
   side. The pass of 475 ms here already contains that cost.
-- **The tail of the move is the machine.** p95 0.20 ms, p99 19 ms in both runs (0.4.0: 16 ms),
-  a slowest of 59 to 143 ms on files that are all alike. The move has a p95 budget only.
+- **The tail of the move is the machine.** p95 0.20 ms, p99 19 ms and a slowest of 143 ms in
+  run 1 (0.4.0 p99: 16 ms), on files that are all alike; run 2 tails are not tabled. The move has a p95 budget only.
 
 Not verified: a 0.4.0 run on this VM (it would separate the code from the machine; it needs a
 checkout of `v0.4.0` and the 0.4.0 benchmark script) and any run on an idle host.
@@ -416,7 +416,7 @@ ones on a loaded 12-CPU machine and are left as measured.
 | Memory of the agent's pass | 135 bytes per file: 54 MB at 400 000 files (measured), about 135 MB at a million | none on any machine that runs a desktop | the listing itself: sort names in chunks on disk, only if folders of tens of millions of files appear |
 | Memory of `cubby plan` and `cubby run` | 1.3 to 1.4 KB per file: `plan` 530 MB at 400 000 files, `run` 275 MB at 200 000 (measured) | a first manual sort of a very large folder on a small machine; the agent is not affected | print as it goes, in folder order rather than grouped (an output change), or group through a temporary file |
 | Reading a large journal | 200 000 undoable moves: 1.3 to 1.6 s for `history` or `undo` (was 6 s) | interactive commands wait a second | a per-run index, so a command reads only the lines it needs |
-| Journal size | 150 to 400 bytes per move in 0.4.0 (it records both paths); 0.5.0 also writes an intent per move, so about twice that: 595 bytes per move measured on 1 000 files with paths of about 70 characters (intent and move lines together), never dropped while undoable | 60 to 160 MB after 200 000 moves nobody undid (twice the 0.4.0 figure, extrapolated, not measured; 0.4.0: 30 to 80 MB) | an age limit on undo, if users ask for one |
+| Journal size | 150 to 400 bytes per move in 0.4.0 (it records both paths); 0.5.0 also writes an intent per move, so about twice that: 595 bytes per move measured once on 1 000 files (journal size after one sorted pass; the measuring script is not in the repository) with paths of about 70 characters (intent and move lines together), never dropped while undoable | 60 to 160 MB after 200 000 moves nobody undid (twice the 0.4.0 figure, extrapolated, not measured; 0.4.0: 30 to 80 MB) | an age limit on undo, if users ask for one |
 
 A Downloads folder with a few thousand files is two orders of magnitude below every limit.
 
