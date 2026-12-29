@@ -148,16 +148,22 @@ intents; the fsync before the first move is pinned by a separate test.
    carries the identity read from the destination, and `cubby run` warns when that read fails.
    Accepted: it needs an unreadable `lstat` on a file cubby has just listed and a crash in the
    same group. Held by `test_an_intent_with_no_readable_identity_is_never_taken_as_moved`.
-2. **A move across disks cut in the middle of the copy is not recovered.** `shutil.move`
-   copies straight to the destination name: a truncated file is left under its real name in
-   the category folder, the original still in place. Recovery sees the source present and no
-   matching identity, withdraws the intent and removes nothing, so the next pass moves the
-   original again beside the partial one (as `name (1)`). Nothing is lost, but the partial
-   copy looks like a file. Cut after the copy and before the source is deleted, both files
-   are whole and the next pass sorts the second as a duplicate or a numbered copy. Manual
-   cleanup is in `docs/RUNBOOK.md`; recovering or refusing it is open work.
-   Not held by a test that proves recovery: `test_a_copying_move_cut_after_the_delete_is_recognised_by_size_and_time`
-   covers only the cut after the delete.
+2. **A move across disks leaves hidden entries and depends on fsync.** A move across disks
+   copies to a hidden `.cubby-partial-<hash>` name beside the destination, fsyncs the copy,
+   renames it into place, fsyncs the folder, then deletes the source last. A cut at any point
+   leaves the original whole and never a truncated file under a real name. A `.placed`
+   marker vouches that a destination is the copy this move made: recovery removes an orphan
+   partial while the source stands, and finishes the move (deletes the source) only when the
+   marker exists and every source entry is held byte for byte in the copy. Residuals:
+   (a) a hidden `.cubby-partial-*` or `.placed` entry can stay in a category folder after a
+   crash until the next pass or `cubby undo`, and a partial stays if the original is gone;
+   (b) on a mount that ignores fsync, or after a power loss, the order of the writes is not
+   guaranteed, and no power loss was tried on real hardware; (c) a source edited between its
+   plan and the crash is not finished, so both copies are kept for the user; (d) if removing
+   a source folder fails after the copy, a partial source stays beside a complete
+   destination (as before). Held by `tests/test_cross_device_crash.py` (child process killed
+   mid-copy and before the source delete, file and folder, exit and SIGKILL, then the next
+   run and `cubby undo`) and `tests/test_cross_device_move.py`.
 3. **Inode reuse across volumes.** Recovery matches on the inode, not the device (a mounted
    volume gets a new device number at every mount on macOS). On a move across disks the
    destination inode is a new one, so the match falls back to size and modification time with
