@@ -81,20 +81,41 @@ def ensure_parent(path: Path) -> None:
     path.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
 
 
+def _ends_an_open_line(fd: int) -> bool:
+    """Whether the file at ``fd`` ends in the middle of a line (a crash cut its last write)."""
+    size = os.fstat(fd).st_size
+    if not size:
+        return False
+    os.lseek(fd, size - 1, os.SEEK_SET)  # appends still go to the end
+    return os.read(fd, 1) != b"\n"
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
 def append_line(path: Path, line: str) -> None:
     """Append one line to ``path``, creating it owner-only.
 
     One ``write`` of a line ending in a newline on a file opened with
     ``O_APPEND``: a crash leaves at worst a truncated last line, which every
-    reader of these files skips.
+    reader of these files skips. A last line left unfinished by an earlier
+    crash is ended first, so this line never glues onto it and is lost with it.
 
     Raises:
         OSError: The file could not be created or written.
     """
     ensure_parent(path)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE_FILE)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write(line if line.endswith("\n") else line + "\n")
+    text = line if line.endswith("\n") else line + "\n"
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, PRIVATE_FILE)
+    try:
+        if _ends_an_open_line(fd):
+            text = "\n" + text
+        _write_all(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 def append_lines_durable(path: Path, lines: Sequence[str]) -> None:
@@ -114,15 +135,9 @@ def append_lines_durable(path: Path, lines: Sequence[str]) -> None:
     created = not path.exists()
     fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, PRIVATE_FILE)
     try:
-        size = os.fstat(fd).st_size
-        if size:
-            os.lseek(fd, size - 1, os.SEEK_SET)  # appends still go to the end
-            if os.read(fd, 1) != b"\n":
-                text = "\n" + text
-        data = text.encode("utf-8")
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view) :]
+        if _ends_an_open_line(fd):
+            text = "\n" + text
+        _write_all(fd, text.encode("utf-8"))
         os.fsync(fd)
     finally:
         os.close(fd)
