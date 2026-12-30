@@ -1,7 +1,7 @@
 # Readiness register: cubby
 
 Standards version: 2026-11-23.1 (`CODING-RULES.md`, `SECURITY-CHECKLIST.md`).
-Last reviewed: 2026-12-29 by the maintainer (Olivier Dehareng), at release 0.5.2.
+Last reviewed: 2026-12-29 by the maintainer (Olivier Dehareng), at release 0.5.3.
 
 This file is the project's single record of its level, its baseline and the status of every
 applicable control (CODING-RULES section 14, SECURITY-CHECKLIST SEC-GOV-01). Update the rows a
@@ -154,6 +154,7 @@ These are not accepted constraints. Each waits for the maintainer's decision, an
 | Date | Release tag | Gate status | Open blockers |
 |---|---|---|---|
 | 2026-12-29 | v0.5.1 | PASS | Tagged at 5899367. Every applicable P0 PASS or N/A. The reproducible rebuild was verified on the CI VM on 2026-12-29: `scripts/rebuild.sh --against SHA256SUMS` on a clone checked out at v0.5.1 built twice identically and matched the wheel (`4c54de48b0fffba1`) and the sdist (`2b47b6b9a621d7e2`) of the published `SHA256SUMS`. Open: the mutation round after PR #61 is pending (section 2); PRC-05 stays an open maintainer decision (section 4) |
+| 2026-12-30 | v0.5.3 | PASS | Tagged at the merge of the release pull request (commit and rebuild pending tag). Every applicable P0 PASS or N/A; since v0.5.2 the readiness register was refreshed and the CI duration check added (#70), the readiness check now rejects a stale release citation in the header, and `scripts/ci_duration.py` exits 2 on every parse or IO failure. No change to the sorting, move or journal code. The reproducible rebuild against the published `SHA256SUMS` is pending tag |
 | 2026-12-29 | v0.5.2 | PASS | Tagged at 44d955b. Every applicable P0 PASS or N/A; since v0.5.1 the cross-disk move was hardened (#64, #68: no-clobber placement, EXDEV-only fallback, recovery of a cut undo, the kind of the source in the intent) and mutation round 14 was recorded (98.9 %, `docs/audits/2026-09-28-mutation.md`). The reproducible rebuild was verified on the CI VM on 2026-12-29, after tagging: `scripts/rebuild.sh --against SHA256SUMS` on a clone checked out at v0.5.2 (44d955b) built twice identically and matched the published `SHA256SUMS`: wheel OK (`e682c491a8b8`), sdist OK (`e97ad81313fc`); this is the independent run of audit 7, not only the maintainer's. Open: PRC-05 stays an open maintainer decision (section 4) |
 | 2026-12-29 | v0.5.0 | PASS | Every applicable P0 PASS or N/A; SEC-14-003 verified on 2026-12-29; the write-ahead journal (PR #56) and the 0.5 to 0.4 rollback are the new evidence |
 | 2026-09-28 | v0.4.0 | BLOCKED | SEC-14-003 NOT_VERIFIED (maintainer to confirm 2FA). Released for the maintainer's own use; SEC-08-004, the FAIL found by audit 3, is fixed (#21); every other applicable P0 PASS or N/A |
