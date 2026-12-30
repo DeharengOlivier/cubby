@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -98,3 +99,117 @@ def test_over_budget_exits_1(tmp_path):
 def test_nothing_measured_exits_2(tmp_path):
     done = _script(_write(tmp_path, []))
     assert done.returncode == 2
+
+
+def test_malformed_json_exits_2_with_context(tmp_path):
+    path = tmp_path / "runs.json"
+    path.write_text("{not json", encoding="utf-8")
+    done = _script(path)
+    assert done.returncode == 2
+    assert "Traceback" not in done.stderr
+    assert "runs.json" in done.stderr
+
+
+def test_missing_runs_file_exits_2(tmp_path):
+    done = _script(tmp_path / "absent.json")
+    assert done.returncode == 2
+    assert "Traceback" not in done.stderr
+
+
+def test_run_without_start_time_exits_2(tmp_path):
+    run = _run(60)
+    del run["run_started_at"]
+    done = _script(_write(tmp_path, [run]))
+    assert done.returncode == 2
+    assert "Traceback" not in done.stderr
+    assert "run_started_at" in done.stderr
+
+
+def test_unparseable_timestamp_exits_2(tmp_path):
+    run = _run(60)
+    run["updated_at"] = "yesterday"
+    done = _script(_write(tmp_path, [run]))
+    assert done.returncode == 2
+    assert "Traceback" not in done.stderr
+    assert "yesterday" in done.stderr
+
+
+def test_non_object_run_is_an_error_not_a_crash(cd):
+    with pytest.raises(cd.MeasureError):
+        cd.measure(["nope"])
+
+
+def test_missing_gh_binary_exits_2(tmp_path):
+    env = {"PATH": str(tmp_path), "HOME": str(tmp_path)}
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT)], capture_output=True, text=True, check=False, env=env
+    )
+    assert done.returncode == 2
+    assert "Traceback" not in done.stderr
+    assert "gh" in done.stderr
+
+
+SINCE = datetime(2026, 10, 1, tzinfo=UTC)
+
+
+def _fake_gh(total, runs):
+    calls = []
+
+    def gh(args):
+        calls.append(args)
+        if "-q" in args and args[args.index("-q") + 1] == ".total_count":
+            return f"{total}\n"
+        return "".join(json.dumps(run) + "\n" for run in runs)
+
+    gh.calls = calls
+    return gh
+
+
+def test_gh_path_returns_the_runs_and_builds_an_encoded_query(cd):
+    gh = _fake_gh(2, [_run(60), _run(120)])
+    runs = cd.runs_from_gh("o/r", SINCE, gh)
+    assert len(runs) == 2
+    count_query, list_query = gh.calls[0][1], gh.calls[1][1]
+    assert "per_page=1&" in count_query
+    assert "per_page=100" in list_query
+    assert "created=%3E%3D2026-10-01" in list_query
+
+
+def test_gh_truncation_is_an_error(cd):
+    with pytest.raises(cd.MeasureError, match="1 of 5 runs"):
+        cd.runs_from_gh("o/r", SINCE, _fake_gh(5, [_run(60)]))
+
+
+def test_gh_non_numeric_total_is_an_error(cd):
+    with pytest.raises(cd.MeasureError, match="total_count"):
+        cd.runs_from_gh("o/r", SINCE, _fake_gh("many", []))
+
+
+def test_gh_bad_json_line_is_an_error(cd):
+    def gh(args):
+        return "1\n" if ".total_count" in args else "{broken\n"
+
+    with pytest.raises(cd.MeasureError, match="gh"):
+        cd.runs_from_gh("o/r", SINCE, gh)
+
+
+def test_gh_failure_and_timeout_become_measure_errors(cd, monkeypatch):
+    def failing(*_a, **_k):
+        raise subprocess.CalledProcessError(1, ["gh"], stderr="auth required\n")
+
+    def slow(*_a, **_k):
+        raise subprocess.TimeoutExpired(["gh"], 120)
+
+    monkeypatch.setattr(cd.subprocess, "run", failing)
+    with pytest.raises(cd.MeasureError, match="auth required"):
+        cd._gh(["api", "x"])
+    monkeypatch.setattr(cd.subprocess, "run", slow)
+    with pytest.raises(cd.MeasureError, match="timed out"):
+        cd._gh(["api", "x"])
+
+
+def test_main_with_failing_fake_gh_exits_2(cd):
+    def gh(args):
+        raise cd.MeasureError("gh api failed: boom")
+
+    assert cd.main([], gh=gh) == 2
