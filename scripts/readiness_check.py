@@ -2,7 +2,7 @@
 
     python3 scripts/readiness_check.py [PROJECT_ROOT]
 
-Three checks, each a way the register once said more than it could back:
+Each check is a way the register once said more than it could back:
 
 - every repository file the register cites in backticks (under ``docs/``,
   ``scripts/``, ``tests/``, ``src/`` or ``.github/``) exists;
@@ -12,15 +12,19 @@ Three checks, each a way the register once said more than it could back:
   so a release cannot be cut without recording its gate status;
 - the "Last reviewed ... at release X" line of the header does not cite a
   release older than the newest row of the release log, so a release cannot be
-  logged while the header still says the register was reviewed at the one before.
+  logged while the header still says the register was reviewed at the one before;
+- the release log is ordered by date, newest first, and no row says "pending tag"
+  for a version whose tag exists in the local repository (``git tag``).
 
-Exit 0 when the register holds, 1 and one line per problem on stderr when not.
-It uses only the standard library.
+Exit 0 when the register holds, 1 and one line per problem on stderr when not,
+2 when git cannot be asked (missing, timed out, not a repository). Git is asked
+only when a row says "pending tag". It uses only the standard library.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -32,6 +36,10 @@ _MUTATION_DOC = re.compile(r"docs/audits/[\w.-]*mutation[\w.-]*\.md")
 _REVIEWED = re.compile(r"^Last reviewed:.*$", re.MULTILINE)
 _REVIEWED_AT = re.compile(r"\bat release v?(\d+(?:\.\d+)*)")
 _LOG_ROW = re.compile(r"^\|[^|\n]*\|\s*v(\d+(?:\.\d+)*)\s*\|", re.MULTILINE)
+_LOG_ROWS = re.compile(r"^\|([^|\n]*)\|\s*v(\d+(?:\.\d+)*)\s*\|(.*)$", re.MULTILINE)
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_PENDING_TAG = re.compile(r"pending tag", re.IGNORECASE)
+_GIT_TIMEOUT_SECONDS = 10
 _LOG_HEADING = re.compile(r"^#+ .*release log", re.IGNORECASE | re.MULTILINE)
 # Characters that make a citation a pattern or a template, not a path.
 _NOT_A_PATH = set("*<>{}[]")
@@ -73,7 +81,64 @@ def check(root: Path) -> list[str]:
         problems.append(f"the release log of {REGISTER} has no row for v{version} (pyproject.toml)")
     if log is not None:
         problems.extend(_stale_header(text, log))
+        problems.extend(_log_order(log))
+        problems.extend(_stale_pending(root, log))
     return problems
+
+
+def _log_order(log: str) -> list[str]:
+    """Dates must not increase going down the log (newest first)."""
+    problems = []
+    previous: tuple[str, str] | None = None
+    for cell, version, _rest in _LOG_ROWS.findall(log):
+        date = cell.strip()
+        if not _DATE.fullmatch(date):
+            problems.append(
+                f"the release log of {REGISTER} has no YYYY-MM-DD date on row v{version}"
+            )
+            continue
+        if previous and date > previous[0]:
+            problems.append(
+                f"the release log of {REGISTER} is out of date order: v{version} ({date}) "
+                f"is listed after v{previous[1]} ({previous[0]}), newest first expected"
+            )
+        previous = (date, version)
+    return problems
+
+
+def _local_tags(root: Path) -> set[str]:
+    """The tags of the repository at ``root``; raises when git cannot say."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "tag", "--list"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError(f"git is not available to list tags: {error}") from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"git tag timed out after {_GIT_TIMEOUT_SECONDS} s") from error
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"git tag failed in {root} (exit {done.returncode}): {done.stderr.strip()}"
+        )
+    return set(done.stdout.split())
+
+
+def _stale_pending(root: Path, log: str) -> list[str]:
+    """A row that still says "pending tag" for a version already tagged is stale."""
+    pending = [v for _cell, v, rest in _LOG_ROWS.findall(log) if _PENDING_TAG.search(rest)]
+    if not pending:
+        return []
+    tags = _local_tags(root)
+    return [
+        f'the release log of {REGISTER} says "pending tag" on row v{version}, '
+        f"but the tag v{version} exists"
+        for version in pending
+        if f"v{version}" in tags
+    ]
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -122,7 +187,11 @@ def main(argv: list[str]) -> int:
         print("readiness_check: usage: readiness_check.py [PROJECT_ROOT]", file=sys.stderr)
         return 2
     root = Path(argv[0]) if argv else Path(__file__).resolve().parents[1]
-    problems = check(root)
+    try:
+        problems = check(root)
+    except RuntimeError as error:
+        print(f"readiness_check: {error}", file=sys.stderr)
+        return 2
     for problem in problems:
         print(f"readiness_check: {problem}", file=sys.stderr)
     return 1 if problems else 0
