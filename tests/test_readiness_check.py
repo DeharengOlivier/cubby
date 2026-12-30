@@ -157,3 +157,103 @@ def test_the_script_exits_0_when_the_register_holds(tmp_path):
 
 def test_the_real_register_passes(rc):
     assert rc.check(ROOT) == []
+
+
+def _git_repo(path, tags=()):
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    base = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*base, "init", "-q", str(path)], check=True, env=env)
+    subprocess.run(
+        [*base, "-C", str(path), "commit", "-q", "--allow-empty", "-m", "x"], check=True, env=env
+    )
+    for tag in tags:
+        subprocess.run([*base, "-C", str(path), "tag", tag], check=True, env=env)
+
+
+def test_a_log_out_of_date_order_is_a_problem(rc, tmp_path):
+    log = LOG + (
+        "| 2026-12-29 | v1.2.2 | PASS | none |\n"
+        "| 2026-12-30 | v1.2.3 | PASS | none |\n"
+        "| 2026-12-29 | v1.2.1 | PASS | none |\n"
+    )
+    problems = rc.check(_project(tmp_path, log))
+    assert len(problems) == 1
+    assert "v1.2.3" in problems[0]
+    assert "order" in problems[0]
+
+
+def test_a_log_newest_first_with_equal_dates_passes(rc, tmp_path):
+    log = LOG + (
+        "| 2026-12-30 | v1.2.3 | PASS | none |\n"
+        "| 2026-12-29 | v1.2.2 | PASS | none |\n"
+        "| 2026-12-29 | v1.2.1 | PASS | none |\n"
+    )
+    assert rc.check(_project(tmp_path, log)) == []
+
+
+def test_a_row_with_an_unreadable_date_is_a_problem(rc, tmp_path):
+    log = LOG + "| soon | v1.2.3 | PASS | none |\n"
+    problems = rc.check(_project(tmp_path, log))
+    assert len(problems) == 1
+    assert "date" in problems[0]
+
+
+def test_pending_tag_for_a_tag_that_exists_is_a_problem(rc, tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | rebuild pending tag |\n"
+    root = _project(tmp_path, log)
+    _git_repo(root, tags=["v1.2.3"])
+    problems = rc.check(root)
+    assert len(problems) == 1
+    assert "v1.2.3" in problems[0]
+    assert "pending tag" in problems[0]
+
+
+def test_pending_tag_for_a_tag_that_does_not_exist_passes(rc, tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | rebuild pending tag |\n"
+    root = _project(tmp_path, log)
+    _git_repo(root, tags=["v1.2.2"])
+    assert rc.check(root) == []
+
+
+def test_a_row_without_pending_tag_never_asks_git(rc, tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("git must not be run")
+
+    monkeypatch.setattr(rc.subprocess, "run", boom)
+    assert rc.check(_project(tmp_path, _row())) == []
+
+
+def test_git_unavailable_fails_loudly(rc, tmp_path, monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(rc.subprocess, "run", missing)
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | pending tag |\n"
+    with pytest.raises(RuntimeError, match="git"):
+        rc.check(_project(tmp_path, log))
+
+
+def test_git_timeout_fails_loudly(rc, tmp_path, monkeypatch):
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(rc.subprocess, "run", slow)
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | pending tag |\n"
+    with pytest.raises(RuntimeError, match="timed out"):
+        rc.check(_project(tmp_path, log))
+
+
+def test_a_folder_that_is_not_a_git_repository_fails_loudly(rc, tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | pending tag |\n"
+    with pytest.raises(RuntimeError, match="git tag"):
+        rc.check(_project(tmp_path, log))
+
+
+def test_the_script_exits_2_when_git_cannot_be_asked(tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | pending tag |\n"
+    root = _project(tmp_path, log)
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 2
+    assert "git" in done.stderr
