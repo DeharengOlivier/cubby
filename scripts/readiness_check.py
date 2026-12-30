@@ -17,7 +17,8 @@ Each check is a way the register once said more than it could back:
   for a version whose tag exists in the local repository (``git tag``).
 
 Exit 0 when the register holds, 1 and one line per problem on stderr when not,
-2 when git cannot be asked (missing, timed out, not a repository). Git is asked
+2 when git cannot be asked (missing, timed out, not a repository) or the repository
+has no tag at all (a shallow clone), since the stale check could not fire. Git is asked
 only when a row says "pending tag". It uses only the standard library.
 """
 
@@ -133,6 +134,11 @@ def _stale_pending(root: Path, log: str) -> list[str]:
     if not pending:
         return []
     tags = _local_tags(root)
+    if not tags:
+        raise RuntimeError(
+            f"the repository at {root} has no tag at all while the release log has "
+            f'"pending tag" rows; a shallow clone hides tags (fetch with full depth or tags)'
+        )
     return [
         f'the release log of {REGISTER} says "pending tag" on row v{version}, '
         f"but the tag v{version} exists"
