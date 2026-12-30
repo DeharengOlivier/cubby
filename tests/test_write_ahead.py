@@ -1049,8 +1049,14 @@ def test_a_stranger_at_the_destination_with_the_source_gone_is_not_taken_as_move
     source = aged_file(tmp_path, "a.txt", "mine")
     intent = _intent(tmp_path, "a.txt")
     journal.intend([intent])
+    # Another name keeps the source's inode allocated, so the stranger cannot be
+    # handed the same number (ext4 reuses a freed inode for the next file created,
+    # which would make it look like the planned file and is a different case).
+    (tmp_path / "pinned").mkdir()
+    os.link(source, tmp_path / "pinned" / "a.txt")
     source.unlink()  # the user removed it by hand
-    aged_file(tmp_path / "Documents", "a.txt", "a stranger of another size", age=500)
+    stranger = aged_file(tmp_path / "Documents", "a.txt", "a stranger of another size", age=500)
+    assert stranger.lstat().st_ino != intent.ident[1]
 
     assert recover(journal, full=True).withdrawn == 1
     assert journal.runs() == []
