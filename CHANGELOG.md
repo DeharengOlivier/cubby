@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-30
+
+### Added
+- `scripts/ci_duration.py`, a manual check that reports the CI wall-clock p50 and p95 against
+  a budget (`tests/test_ci_duration.py`).
+- The readiness check now fails when the header of `docs/READINESS.md` cites a release older
+  than the newest row of the release log.
+
+### Fixed
+- `scripts/ci_duration.py` exits 2 on every parse or IO failure (malformed or missing runs
+  JSON, a run without `run_started_at`, an unreadable timestamp, a non-numeric `total_count`,
+  a bad `gh` JSON line, a missing `gh` binary) and keeps exit 1 for a budget breach.
+
+### Changed
+- Documentation: the readiness register records the CI duration and the change cost, the
+  runbook and contributing guide describe the new check, and the review reproducer test files
+  are named after the behavior they pin.
+
 ## [0.5.2] - 2026-12-29
 
 ### Fixed
@@ -587,7 +605,8 @@ after upgrading, then `cubby install` again to refresh the agent unit.
 - Portable `install.sh` / `uninstall.sh`.
 - Test suite covering the engine, adapters, use cases and CLI, plus a fuzz test.
 
-[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/DeharengOlivier/cubby/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.3
 [0.5.2]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.2
 [0.5.1]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.1
 [0.5.0]: https://github.com/DeharengOlivier/cubby/releases/tag/v0.5.0
