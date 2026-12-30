@@ -20,6 +20,7 @@ import json
 import math
 import subprocess
 import sys
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -61,9 +62,18 @@ def percentile(values: Iterable[float], pct: float) -> float:
 
 
 def _seconds(run: Mapping[str, Any]) -> float:
-    start = datetime.fromisoformat(str(run["run_started_at"]))
-    end = datetime.fromisoformat(str(run["updated_at"]))
-    seconds = (end - start).total_seconds()
+    run_id = run.get("id", "?")
+    try:
+        start = datetime.fromisoformat(str(run["run_started_at"]))
+        end = datetime.fromisoformat(str(run["updated_at"]))
+    except KeyError as exc:
+        raise MeasureError(f"run {run_id} has no {exc.args[0]}") from exc
+    except ValueError as exc:
+        raise MeasureError(f"run {run_id} has an unreadable timestamp: {exc}") from exc
+    try:
+        seconds = (end - start).total_seconds()
+    except TypeError as exc:  # one timestamp has a zone and the other does not
+        raise MeasureError(f"run {run_id} mixes naive and zoned timestamps") from exc
     if seconds < 0:
         raise MeasureError(f"run {run.get('id', '?')} ends before it starts")
     return seconds
@@ -71,6 +81,10 @@ def _seconds(run: Mapping[str, Any]) -> float:
 
 def measure(runs: Iterable[Mapping[str, Any]], workflow: str = WORKFLOW) -> DurationReport:
     """Durations in seconds of the completed, successful pull request runs of ``workflow``."""
+    runs = list(runs)
+    for run in runs:
+        if not isinstance(run, Mapping):
+            raise MeasureError(f"expected a run object, got {type(run).__name__}")
     samples = [
         _seconds(run)
         for run in runs
@@ -89,6 +103,10 @@ def _gh(args: list[str]) -> str:
         return subprocess.run(
             ["gh", *args], capture_output=True, text=True, check=True, timeout=120
         ).stdout
+    except FileNotFoundError as exc:
+        raise MeasureError("gh is not installed or not on PATH") from exc
+    except OSError as exc:
+        raise MeasureError(f"gh could not be run: {exc}") from exc
     except subprocess.CalledProcessError as exc:
         raise MeasureError(f"gh {args[1]} failed: {exc.stderr.strip()}") from exc
     except subprocess.TimeoutExpired as exc:
@@ -96,10 +114,22 @@ def _gh(args: list[str]) -> str:
 
 
 def runs_from_gh(repo: str, since: datetime, gh: Callable[[list[str]], str] = _gh) -> list[Any]:
-    query = f"repos/{repo}/actions/runs?per_page=100&event={EVENT}&created=>={since:%Y-%m-%d}"
-    total = int(gh(["api", query.replace("per_page=100", "per_page=1"), "-q", ".total_count"]))
-    out = gh(["api", query, "--paginate", "-q", ".workflow_runs[]"])
-    runs = [json.loads(line) for line in out.splitlines() if line.strip()]
+    def query(per_page: int) -> str:
+        params = urllib.parse.urlencode(
+            {"per_page": per_page, "event": EVENT, "created": f">={since:%Y-%m-%d}"}
+        )
+        return f"repos/{repo}/actions/runs?{params}"
+
+    raw_total = gh(["api", query(1), "-q", ".total_count"]).strip()
+    try:
+        total = int(raw_total)
+    except ValueError as exc:
+        raise MeasureError(f"gh returned a non-numeric total_count: {raw_total!r}") from exc
+    out = gh(["api", query(100), "--paginate", "-q", ".workflow_runs[]"])
+    try:
+        runs = [json.loads(line) for line in out.splitlines() if line.strip()]
+    except ValueError as exc:
+        raise MeasureError(f"gh returned a line that is not JSON: {exc}") from exc
     # With a created= filter GitHub serves at most 1000 runs and stops quietly.
     if len(runs) < total:
         raise MeasureError(f"got {len(runs)} of {total} runs: shorten --days")
@@ -107,7 +137,12 @@ def runs_from_gh(repo: str, since: datetime, gh: Callable[[list[str]], str] = _g
 
 
 def runs_from_file(path: Path) -> list[Any]:
-    data = json.loads(path.read_text("utf-8"))
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except OSError as exc:
+        raise MeasureError(f"{path}: cannot read: {exc.strerror or exc}") from exc
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        raise MeasureError(f"{path}: not valid JSON: {exc}") from exc
     if isinstance(data, dict):
         if "workflow_runs" not in data:
             raise MeasureError(f"{path}: no workflow_runs in this object")
