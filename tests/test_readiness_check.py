@@ -257,3 +257,22 @@ def test_the_script_exits_2_when_git_cannot_be_asked(tmp_path):
     )
     assert done.returncode == 2
     assert "git" in done.stderr
+
+
+def test_pending_tag_in_a_repository_without_any_tag_fails_loudly(rc, tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | rebuild pending tag |\n"
+    root = _project(tmp_path, log)
+    _git_repo(root)
+    with pytest.raises(RuntimeError, match="no tag"):
+        rc.check(root)
+
+
+def test_the_script_exits_2_when_the_repository_has_no_tag_at_all(tmp_path):
+    log = LOG + "| 2026-12-29 | v1.2.3 | PASS | rebuild pending tag |\n"
+    root = _project(tmp_path, log)
+    _git_repo(root)
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 2
+    assert "no tag" in done.stderr
